@@ -172,18 +172,15 @@ struct DetailsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
             TimelineView(.periodic(from: .now, by: 1)) { ctx in
-                kv("Pripojenie", m.screen == .connected
-                   ? "\(m.selected?.name ?? "") · pripojené \(CiscoParse.formatDuration(Int(ctx.date.timeIntervalSince(m.connectedSince ?? ctx.date))))"
-                   : "nepripojené")
+                kv("Pripojenie", connText(ctx.date))
             }
             kv("Prenesené", m.screen == .connected ? m.transferText : "–")
-            kv("Cisco Secure Client", "\(m.ciscoVersion.isEmpty ? "?" : m.ciscoVersion) · služba \(service ? "beží" : "nebeží")")
-            kv("Lokálna politika Cisca – BypassDownloader", bypass == true ? "áno" : (bypass == false ? "nie" : "neznáme"))
-            kv("Pôvodné okno Cisca", m.mode == "Cisco" ? "používa sa (režim pôvodné Cisco)" : (guiOff ? "odstavené" : "spúšťa sa po prihlásení"),
-               warn: m.mode != "Cisco" && !guiOff)
-            kv("Po prihlásení", m.cfg.poPrihlaseni == "Okno" ? "otvorí sa okno" : (m.cfg.poPrihlaseni == "Nespustat" ? "nespúšťa sa" : "Firemná VPN v lište"))
-            kv("Certifikát", m.currentCert.map { "\($0.subject) · do \(CertLogic.format($0.notAfter))" } ?? "–")
-            kv("Verzia", "\(AppInfo.version) · pomocník \(CiscoSystem.helperVersion() ?? "chýba")")
+            kv("Cisco Secure Client", ciscoText)
+            kv("Lokálna politika Cisca – BypassDownloader", bypassText)
+            kv("Pôvodné okno Cisca", guiText, warn: m.mode != "Cisco" && !guiOff)
+            kv("Po prihlásení", loginText)
+            kv("Certifikát", certText)
+            kv("Verzia", versionText)
             if !m.quickProblems.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Kontrola Macu: \(m.quickProblems.count) \(m.quickProblems.count == 1 ? "vec treba" : "veci treba") opraviť")
@@ -221,6 +218,47 @@ struct DetailsView: View {
         }
     }
 
+    func connText(_ now: Date) -> String {
+        guard m.screen == .connected else { return "nepripojené" }
+        let secs = Int(now.timeIntervalSince(m.connectedSince ?? now))
+        return (m.selected?.name ?? "") + " · pripojené " + CiscoParse.formatDuration(secs)
+    }
+
+    var ciscoText: String {
+        let v = m.ciscoVersion.isEmpty ? "?" : m.ciscoVersion
+        return v + " · služba " + (service ? "beží" : "nebeží")
+    }
+
+    var bypassText: String {
+        switch bypass {
+        case true?: return "áno"
+        case false?: return "nie"
+        case nil: return "neznáme"
+        }
+    }
+
+    var guiText: String {
+        if m.mode == "Cisco" { return "používa sa (režim pôvodné Cisco)" }
+        return guiOff ? "odstavené" : "spúšťa sa po prihlásení"
+    }
+
+    var loginText: String {
+        switch m.cfg.poPrihlaseni {
+        case "Okno": return "otvorí sa okno"
+        case "Nespustat": return "nespúšťa sa"
+        default: return "Firemná VPN v lište"
+        }
+    }
+
+    var certText: String {
+        guard let c = m.currentCert else { return "–" }
+        return c.subject + " · do " + CertLogic.format(c.notAfter)
+    }
+
+    var versionText: String {
+        AppInfo.version + " · pomocník " + (CiscoSystem.helperVersion() ?? "chýba")
+    }
+
     func kv(_ k: String, _ v: String, warn: Bool = false) -> some View {
         HStack(alignment: .top) {
             Text(k).foregroundStyle(Color(hex: 0x4F5F75))
@@ -234,7 +272,7 @@ struct DetailsView: View {
     func copy() {
         var s = "Firemná VPN \(AppInfo.version)\n"
         s += "Cisco Secure Client: \(m.ciscoVersion), služba \(service ? "beží" : "nebeží")\n"
-        s += "BypassDownloader: \(bypass == true ? "áno" : (bypass == false ? "nie" : "neznáme"))\n"
+        s += "BypassDownloader: \(bypassText)\n"
         s += "Pôvodné okno Cisca: \(guiOff ? "odstavené" : "spúšťa sa")\n"
         for p in m.quickProblems { s += "Problém: \(p)\n" }
         NSPasteboard.general.clearContents()

@@ -330,6 +330,14 @@ struct SettingsView: View {
 
     struct IssuerRow: Identifiable { var i: Int; var id: Int { i } }
 
+    var bypassText: String {
+        switch bypassFile {
+        case true?: return "zapnuté"
+        case false?: return "vypnuté"
+        case nil: return "chýba / neznáme"
+        }
+    }
+
     func certLine(_ c: CertStore.OwnedCert) -> String {
         var s = "\(c.cert.subject) · do \(CertLogic.format(c.cert.notAfter)) · "
         s += c.account == "Mac" ? "systémová kľúčenka" : "účet \(c.account)"
@@ -397,8 +405,7 @@ struct SettingsView: View {
                 Text("BypassDownloader")
                 VStack(alignment: .leading, spacing: 3) {
                     Toggle("Nesťahovať aktualizácie a profily zo servera Cisca", isOn: $bypassWanted)
-                    Text("V súbore \(LocalPolicy.path()) teraz: " +
-                         (bypassFile == true ? "zapnuté" : (bypassFile == false ? "vypnuté" : "chýba / neznáme")))
+                    Text("V súbore \(LocalPolicy.path()) teraz: \(bypassText)")
                         .font(.system(size: 12)).foregroundStyle(bypassFile == true ? Color(hex: 0x0E7A0D) : Color(hex: 0x8A5300))
                     Text("Zmena sa prejaví po reštarte služby Cisca – pripojená VPN sa preruší.")
                         .font(.system(size: 12)).foregroundStyle(.secondary)

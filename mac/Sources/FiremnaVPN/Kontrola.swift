@@ -185,8 +185,10 @@ enum Kontrola {
                 break
             }
         }
-        let text = (done.isEmpty ? "" : "Opravené: " + done.joined(separator: "; ") + ".") +
-            (failed.isEmpty ? "" : " Nepodarilo sa: " + failed.joined(separator: "; ") + ".")
+        var parts: [String] = []
+        if !done.isEmpty { parts.append("Opravené: " + done.joined(separator: "; ") + ".") }
+        if !failed.isEmpty { parts.append("Nepodarilo sa: " + failed.joined(separator: "; ") + ".") }
+        let text: String = parts.joined(separator: " ")
         appendLog("--- opravy: " + (text.isEmpty ? "nič" : text))
         return text
     }
@@ -195,10 +197,21 @@ enum Kontrola {
     static func bypassFallback(_ on: Bool) -> String {
         let tool = Shell.q(Bundle.main.bundlePath + "/Contents/MacOS/firemnavpn-tool")
         let labels = CiscoSystem.serviceLabels.map { "launchctl kickstart -k system/\($0) 2>/dev/null" }.joined(separator: " || ")
-        return "P=$(\(tool) cesta-politiky); T=$(mktemp \"$(dirname \"$P\")/.policy.XXXXXX\"); " +
-            "\(tool) bypass \(on ? "on" : "off") \"$P\" \"$T\"; R=$?; if [ $R = 0 ]; then " +
-            "mkdir -p '/Library/Application Support/FiremnaVPN/zaloha'; [ -f \"$P\" ] && cp -p \"$P\" \"/Library/Application Support/FiremnaVPN/zaloha/AnyConnectLocalPolicy_$(date +%Y%m%d-%H%M%S).xml\"; " +
-            "chmod 644 \"$T\"; mv -f \"$T\" \"$P\"; (\(labels)) || true; else rm -f \"$T\"; [ $R = 10 ]; fi"
+        let lines: [String] = [
+            "P=$(\(tool) cesta-politiky)",
+            "T=$(mktemp \"$(dirname \"$P\")/.policy.XXXXXX\")",
+            "\(tool) bypass \(on ? "on" : "off") \"$P\" \"$T\"",
+            "R=$?",
+            "if [ $R = 0 ]; then mkdir -p '/Library/Application Support/FiremnaVPN/zaloha'",
+            "[ -f \"$P\" ] && cp -p \"$P\" \"/Library/Application Support/FiremnaVPN/zaloha/AnyConnectLocalPolicy_$(date +%Y%m%d-%H%M%S).xml\"",
+            "chmod 644 \"$T\"",
+            "mv -f \"$T\" \"$P\"",
+            "(\(labels)) || true",
+            "else rm -f \"$T\"",
+            "[ $R = 10 ]",
+            "fi",
+        ]
+        return lines.joined(separator: "; ")
     }
 
     /// Zbežná kontrola v aplikácii (pri štarte a raz denne, bez hesla, bez notifikácie).
