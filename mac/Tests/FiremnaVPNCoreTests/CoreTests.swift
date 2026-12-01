@@ -49,6 +49,47 @@ final class ConfigTests: XCTestCase {
     }
 }
 
+final class LocalPolicyTests: XCTestCase {
+    let cisco = """
+    <?xml version="1.0" encoding="UTF-8"?>
+    <AnyConnectLocalPolicy acversion="5.1" xmlns="http://schemas.xmlsoap.org/encoding/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+    	<FipsMode>false</FipsMode>
+    	<BypassDownloader>false</BypassDownloader>
+    	<RestrictWebLaunch>false</RestrictWebLaunch>
+    </AnyConnectLocalPolicy>
+    """
+
+    func testReadAndSet() {
+        XCTAssertEqual(LocalPolicy.bypass(xml: cisco), false)
+        let on = LocalPolicy.setting(true, in: cisco)!
+        XCTAssertEqual(LocalPolicy.bypass(xml: on), true)
+        XCTAssertEqual(on.replacingOccurrences(of: "<BypassDownloader>true", with: "<BypassDownloader>false"), cisco,
+                       "okrem hodnoty sa nič nemení")
+        XCTAssertEqual(LocalPolicy.setting(true, in: on), on)
+    }
+
+    func testMissingElementAndFile() {
+        let without = cisco.replacingOccurrences(of: "\t<BypassDownloader>false</BypassDownloader>\n", with: "")
+        XCTAssertNil(LocalPolicy.bypass(xml: without))
+        let on = LocalPolicy.setting(true, in: without)!
+        XCTAssertEqual(LocalPolicy.bypass(xml: on), true)
+        XCTAssertTrue(on.contains("<FipsMode>false</FipsMode>"))
+        XCTAssertTrue(on.contains("\n\t<BypassDownloader>true</BypassDownloader>\n\t<FipsMode>"))
+        XCTAssertEqual(LocalPolicy.bypass(xml: LocalPolicy.setting(true, in: nil)!), true)
+        XCTAssertNil(LocalPolicy.setting(true, in: "<iny/>"))
+        let pfx = "<a:AnyConnectLocalPolicy xmlns:a=\"x\">\n  <a:FipsMode>false</a:FipsMode>\n</a:AnyConnectLocalPolicy>"
+        XCTAssertTrue(LocalPolicy.setting(true, in: pfx)!.contains("\n  <a:BypassDownloader>true</a:BypassDownloader>"))
+    }
+
+    func testConfigLogin() {
+        var c = AdminConfig()
+        XCTAssertEqual(c.poPrihlaseni, "Lista")
+        c.poPrihlaseni = "Okno"
+        XCTAssertEqual(AdminConfig.parse(ini: c.toIni()).poPrihlaseni, "Okno")
+        XCTAssertEqual(AdminConfig.parse(ini: "[Vseobecne]\nPoPrihlaseni=nespúšťať").poPrihlaseni, "Nespustat")
+    }
+}
+
 final class CloneTests: XCTestCase {
     func testAuthSplitAndClone() {
         for m in AuthMode.allCases {

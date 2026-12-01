@@ -44,6 +44,12 @@ if [ "$RESTART" = 1 ]; then
   done
 fi
 
+# BypassDownloader: Cisco nesťahuje zo servera aktualizácie ani profily (pri odinštalovaní sa nevracia).
+TOOL=/Applications/FiremnaVPN.app/Contents/MacOS/firemnavpn-tool
+if [ -x /Library/PrivilegedHelperTools/firemnavpn-helper ] && [ -x "$TOOL" ] && [ -d /opt/cisco ]; then
+  /Library/PrivilegedHelperTools/firemnavpn-helper bypassdownloader on --restart
+fi
+
 # Akcie správcu cez Touch ID: skupina admin smie spustiť len pomocníka Firemnej VPN bez hesla
 # (aplikácia pred tým vyžaduje Touch ID alebo heslo Macu).
 HELPER=/Library/PrivilegedHelperTools/firemnavpn-helper
@@ -66,6 +72,9 @@ if [ -n "$USER_NOW" ] && [ "$USER_NOW" != "root" ]; then
     launchctl disable "gui/$UID_NOW/$l"
   done
   pkill -x "Cisco Secure Client" 2>/dev/null
+  # po spustení ukáže Firemná VPN okno Kontrola inštalácie (vždy po inštalácii)
+  date +%s > "$SUPPORT/kontrola-po-instalacii"
+  chmod 644 "$SUPPORT/kontrola-po-instalacii"
   launchctl enable "gui/$UID_NOW/org.xceratum.firemnavpn"
   launchctl bootout "gui/$UID_NOW/org.xceratum.firemnavpn" 2>/dev/null
   launchctl bootstrap "gui/$UID_NOW" /Library/LaunchAgents/org.xceratum.firemnavpn.plist && echo "spustené pre $USER_NOW"

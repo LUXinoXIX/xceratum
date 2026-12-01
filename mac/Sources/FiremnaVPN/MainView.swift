@@ -278,7 +278,7 @@ struct MainView: View {
                 if m.selected?.auth != .certifikat { row("Používateľ", m.userName) }
                 row("Pripojené", CiscoParse.formatDuration(Int(ctx.date.timeIntervalSince(m.connectedSince ?? ctx.date))))
                 row("Adresa vo VPN", m.stats.clientIP.isEmpty ? "–" : m.stats.clientIP)
-                row("Prenesené", "↓ \(CiscoParse.formatBytes(m.stats.bytesReceived)) · ↑ \(CiscoParse.formatBytes(m.stats.bytesSent))")
+                row("Prenesené", m.transferText)
                 if !m.stats.proto.isEmpty { row("Protokol", m.stats.proto) }
             }
             .font(.system(size: 14))

@@ -14,6 +14,9 @@ struct SettingsView: View {
     @State private var xmlShown: ProfileFile?
     @State private var status = ""
     @State private var newIssuer = ""
+    @State private var allCerts: [CertStore.OwnedCert] = []
+    @State private var bypassFile: Bool?
+    @State private var bypassWanted = true
 
     struct ItemRow: Identifiable, Equatable {
         var id = UUID()
@@ -287,19 +290,23 @@ struct SettingsView: View {
                     TextField("IT oddelenie", text: $cfg.kontakt).frame(width: 280)
                 }
             }
-            Text("Sleduje sa len osobný certifikát v prihlasovacej kľúčenke, a len od vydavateľov nižšie (meno vydavateľa obsahuje text). Upozorňuje sa, len ak sa niektoré viditeľné pripojenie prihlasuje certifikátom.")
+            Text("Sledujú sa osobné certifikáty na prihlásenie od vydavateľov nižšie (meno vydavateľa obsahuje text). Prázdny zoznam = sledujú sa všetky. Upozorňuje sa, len ak sa niektoré viditeľné pripojenie prihlasuje certifikátom.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Table(cfg.vydavatelia.indices.map { IssuerRow(i: $0) }) {
                 TableColumn("Sledovať") { r in
                     Toggle("", isOn: $cfg.vydavatelia[r.i].on).labelsHidden().toggleStyle(.checkbox)
                 }.width(60)
                 TableColumn("Vydavateľ obsahuje") { r in Text(cfg.vydavatelia[r.i].text) }
-                TableColumn("Našlo sa na tomto Macu") { r in
+                TableColumn("Našlo sa na tomto Macu (všetci používatelia)") { r in
                     let t = cfg.vydavatelia[r.i].text.lowercased()
-                    let found = m.certs.filter { $0.issuer.lowercased().contains(t) }
-                    Text(found.isEmpty ? "nenašiel sa"
-                         : "\(found.count) osobný certifikát (najneskorší do \(CertLogic.format(found.map(\.notAfter).max()!)))")
-                        .foregroundStyle(.secondary)
+                    let found = allCerts.filter { $0.cert.issuer.lowercased().contains(t) }
+                    if found.isEmpty {
+                        Text("nenašiel sa").foregroundStyle(.secondary)
+                    } else {
+                        Text(found.map(certLine).joined(separator: "\n"))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.vertical, 3)
+                    }
                 }
             }
             .frame(minHeight: 120)
@@ -309,11 +316,11 @@ struct SettingsView: View {
                     let t = newIssuer.trimmingCharacters(in: .whitespaces)
                     if !t.isEmpty { cfg.vydavatelia.append(IssuerRule(text: t, on: true)); newIssuer = "" }
                 }
-                Menu("Vybrať z certifikátov na Macu…") {
-                    ForEach(Array(Set(m.certs.map(\.issuer))).sorted(), id: \.self) { iss in
+                Menu("Vybrať z certifikátov na Macu (všetci používatelia)…") {
+                    ForEach(Array(Set(allCerts.map(\.cert.issuer))).filter { !$0.isEmpty }.sorted(), id: \.self) { iss in
                         Button(iss) { cfg.vydavatelia.append(IssuerRule(text: iss, on: true)) }
                     }
-                }.frame(width: 240)
+                }.frame(width: 340)
                 Spacer()
                 Button("Odstrániť posledného") { if !cfg.vydavatelia.isEmpty { cfg.vydavatelia.removeLast() } }
                     .disabled(cfg.vydavatelia.isEmpty)
@@ -322,6 +329,13 @@ struct SettingsView: View {
     }
 
     struct IssuerRow: Identifiable { var i: Int; var id: Int { i } }
+
+    func certLine(_ c: CertStore.OwnedCert) -> String {
+        var s = "\(c.cert.subject) · do \(CertLogic.format(c.cert.notAfter)) · "
+        s += c.account == "Mac" ? "systémová kľúčenka" : "účet \(c.account)"
+        if let seen = c.seen { s += " (zistené \(CertLogic.format(seen)))" }
+        return s
+    }
 
     // MARK: Všeobecné
 
@@ -343,6 +357,14 @@ struct SettingsView: View {
                 Text("Touch ID")
                 Toggle("Vyžadovať Touch ID pred použitím uloženého hesla", isOn: $cfg.vyzadovatTouchID)
                     .disabled(!cfg.povolitKlucenku)
+            }
+            GridRow {
+                Text("Po prihlásení do Macu")
+                Picker("", selection: $cfg.poPrihlaseni) {
+                    Text("spustiť v lište (odporúčané)").tag("Lista")
+                    Text("otvoriť okno").tag("Okno")
+                    Text("nespúšťať").tag("Nespustat")
+                }.labelsHidden().frame(width: 240)
             }
             GridRow {
                 Text("Po pripojení skryť okno")
@@ -371,15 +393,29 @@ struct SettingsView: View {
                     ForEach([60, 90, 120], id: \.self) { Text("\($0) s").tag($0) }
                 }.labelsHidden().frame(width: 120)
             }
+            GridRow {
+                Text("BypassDownloader")
+                VStack(alignment: .leading, spacing: 3) {
+                    Toggle("Nesťahovať aktualizácie a profily zo servera Cisca", isOn: $bypassWanted)
+                    Text("V súbore \(LocalPolicy.path()) teraz: " +
+                         (bypassFile == true ? "zapnuté" : (bypassFile == false ? "vypnuté" : "chýba / neznáme")))
+                        .font(.system(size: 12)).foregroundStyle(bypassFile == true ? Color(hex: 0x0E7A0D) : Color(hex: 0x8A5300))
+                    Text("Zmena sa prejaví po reštarte služby Cisca – pripojená VPN sa preruší.")
+                        .font(.system(size: 12)).foregroundStyle(.secondary)
+                }
+            }
             Divider()
             GridRow {
-                Text("Režim (tento používateľ)")
+                Text("Na tomto Macu")
                 VStack(alignment: .leading, spacing: 6) {
                     Text(m.mode == "Cisco" ? "Pôvodné Cisco – okno Cisca sa spúšťa po prihlásení."
                                            : "Firemná VPN – okno Cisca je odstavené, VPN služba Cisca beží ďalej.").bold()
-                    Button(m.mode == "Cisco" ? "Prepnúť na Firemnú VPN" : "Obnoviť pôvodné Cisco") {
-                        m.setMode(m.mode == "Cisco" ? "FiremnaVPN" : "Cisco")
-                        if m.mode == "Cisco" { status = "Pôvodné Cisco je obnovené. Firemná VPN sa po prihlásení nespustí." }
+                    HStack {
+                        Button("Kontrola inštalácie…") { m.kontrolaPoInstalacii = false; m.openRequest = "kontrola" }
+                        Button(m.mode == "Cisco" ? "Prepnúť na Firemnú VPN" : "Obnoviť pôvodné Cisco") {
+                            m.setMode(m.mode == "Cisco" ? "FiremnaVPN" : "Cisco")
+                            if m.mode == "Cisco" { status = "Pôvodné Cisco je obnovené. Firemná VPN sa po prihlásení nespustí." }
+                        }
                     }
                 }
             }
@@ -390,6 +426,9 @@ struct SettingsView: View {
 
     func load() {
         cfg = m.cfg
+        bypassFile = LocalPolicy.bypass(file: LocalPolicy.path())
+        bypassWanted = bypassFile != false
+        allCerts = CertStore.allUsers()
         let known = Set(m.profileFiles.flatMap(\.hosts).map { $0.hostName.lowercased() })
         items = m.allItems.map {
             ItemRow(cisco: $0.hostName, name: $0.name, base: $0.auth.base, twoFA: $0.auth.has2FA,
@@ -424,6 +463,24 @@ struct SettingsView: View {
         Task {
             let r = await Admin.perform(["ini", tmp.path], fallback: fallback, reason: "uložiť nastavenia pre všetkých používateľov")
             try? FileManager.default.removeItem(at: tmp)
+            if r.code == 0, bypassWanted != (bypassFile == true) {
+                if m.screen == .connected {
+                    let a = NSAlert()
+                    a.messageText = "Zmeniť BypassDownloader?"
+                    a.informativeText = "Služba Cisca sa reštartuje a pripojená VPN sa preruší."
+                    a.addButton(withTitle: "Zmeniť a reštartovať")
+                    a.addButton(withTitle: "Nechať tak")
+                    if a.runModal() != .alertFirstButtonReturn { bypassWanted = bypassFile == true }
+                }
+                if bypassWanted != (bypassFile == true) {
+                    let b = await Admin.perform(["bypassdownloader", bypassWanted ? "on" : "off", "--restart"],
+                                                fallback: Kontrola.bypassFallback(bypassWanted),
+                                                reason: "zmeniť BypassDownloader v Cisco")
+                    if b.code != 0 && !Shell.cancelled(b) { status = "BypassDownloader sa nepodarilo zmeniť: \(b.out)" }
+                    bypassFile = LocalPolicy.bypass(file: LocalPolicy.path())
+                    m.runQuickCheck()
+                }
+            }
             if r.code == 0 {
                 m.reloadConfig()
                 m.refreshProfiles()
@@ -431,7 +488,9 @@ struct SettingsView: View {
                 m.checkCerts(notify: false)
                 unlocked = false
                 Admin.lock()
-                status = "Nastavenia sú uložené. Platia pre všetkých používateľov tohto Macu."
+                if status.isEmpty || status.hasPrefix("Nastavenia") {
+                    status = "Nastavenia sú uložené. Platia pre všetkých používateľov tohto Macu."
+                }
             } else if !Shell.cancelled(r) {
                 status = "Uloženie sa nepodarilo: \(r.out)"
             }

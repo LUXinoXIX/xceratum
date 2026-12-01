@@ -70,6 +70,11 @@ final class AppModel: ObservableObject {
     // okná (otvára ich MenuBarLabel, ktorý žije stále)
     @Published var openRequest: String?
 
+    // kontrola inštalácie (v9)
+    @Published var quickProblems: [String] = []
+    @Published var kontrolaPoInstalacii = false
+    private var dailyTimer: Timer?
+
     private var cancel = CancelFlag()
     private var userDisconnect = false
     private var pollTimer: Timer?
@@ -120,9 +125,35 @@ final class AppModel: ObservableObject {
                 AppModel.shared.poll()
             }
         }
+        dailyTimer = Timer.scheduledTimer(withTimeInterval: 24 * 3600, repeats: true) { _ in
+            Task { @MainActor in AppModel.shared.runQuickCheck() }
+        }
         checkCerts(notify: true)
         refreshProfiles()
         poll()
+        runQuickCheck()
+        showKontrolaAfterInstall()
+    }
+
+    /// Zbežná kontrola – bez hesla a bez notifikácie; výsledok v Podrobnostiach a v ponuke v lište.
+    func runQuickCheck() {
+        quickProblems = Kontrola.quick(self)
+    }
+
+    /// Po inštalácii .pkg sa okno Kontrola inštalácie ukáže vždy (postinstall zapíše čas inštalácie).
+    func showKontrolaAfterInstall() {
+        let flag = "/Library/Application Support/FiremnaVPN/kontrola-po-instalacii"
+        guard let d = FileManager.default.contents(atPath: flag),
+              let t = Double(String(decoding: d, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)) else { return }
+        let shown = UserDefaults.standard.double(forKey: "kontrolaZobrazena")
+        guard t > shown else { return }
+        UserDefaults.standard.set(t, forKey: "kontrolaZobrazena")
+        kontrolaPoInstalacii = true
+        openRequest = "kontrola"
+    }
+
+    var transferText: String {
+        "↑ \(CiscoParse.formatBytes(stats.bytesSent))   ↓ \(CiscoParse.formatBytes(stats.bytesReceived))"
     }
 
     func reloadConfig() {
@@ -399,6 +430,7 @@ final class AppModel: ObservableObject {
 
     func checkCerts(notify: Bool) {
         certs = CertStore.identities()
+        CertStore.writeSummary(certs)
         var w = CertLogic.warning(certs, rules: cfg.vydavatelia, days: cfg.upozornitDni)
         if !certProfilesVisible { w = nil }
         if let until = userState.pripomenutPo, until > Date() { w = nil }

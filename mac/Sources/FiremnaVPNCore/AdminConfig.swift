@@ -117,6 +117,7 @@ public struct AdminConfig: Equatable, Sendable {
     public var autoPrijatBanner = false
     public var povolitKlucenku = true        // Mac: heslo v Kľúčenke (s Touch ID)
     public var vyzadovatTouchID = true
+    public var poPrihlaseni = "Lista"         // Lista (odporúčané) | Okno | Nespustat
     public var polozky: [ItemSettings] = []
     // [Certifikaty]
     public var upozornitDni = 30
@@ -219,6 +220,9 @@ public struct AdminConfig: Equatable, Sendable {
                 case "autoprijatbanner": cfg.autoPrijatBanner = bool(val)
                 case "povolitklucenku": cfg.povolitKlucenku = bool(val)
                 case "vyzadovattouchid": cfg.vyzadovatTouchID = bool(val)
+                case "poprihlaseni":
+                    let f = fold(val)
+                    cfg.poPrihlaseni = f.hasPrefix("okno") ? "Okno" : (f.hasPrefix("nesp") || f == "0" ? "Nespustat" : "Lista")
                 case "dniupozorneniacertifikat": cfg.upozornitDni = Int(val) ?? cfg.upozornitDni
                 case "defaultconnection", "server": defaultConn = unquote(val)
                 default: break
@@ -249,6 +253,8 @@ public struct AdminConfig: Equatable, Sendable {
         AutoPrijatBanner=\(b(autoPrijatBanner))
         PovolitKlucenku=\(b(povolitKlucenku))
         VyzadovatTouchID=\(b(vyzadovatTouchID))
+        ; po prihlásení do Macu: Lista (len ikona, odporúčané) | Okno | Nespustat
+        PoPrihlaseni=\(poPrihlaseni)
 
         [Certifikaty]
         UpozornitDni=\(upozornitDni)

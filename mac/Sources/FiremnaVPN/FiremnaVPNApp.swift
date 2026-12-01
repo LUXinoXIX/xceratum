@@ -25,6 +25,16 @@ struct FiremnaVPNApp: App {
         }
         .windowResizability(.contentSize)
 
+        Window("Podrobnosti – Firemná VPN", id: "details") {
+            DetailsView().environmentObject(model)
+        }
+        .windowResizability(.contentSize)
+
+        Window("Firemná VPN – kontrola inštalácie", id: "kontrola") {
+            KontrolaView().environmentObject(model)
+        }
+        .windowResizability(.contentSize)
+
         MenuBarExtra {
             MenuItems().environmentObject(model)
         } label: {
@@ -35,17 +45,42 @@ struct FiremnaVPNApp: App {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // Režim „pôvodné Cisco“: Firemná VPN sa po prihlásení nespúšťa (LaunchAgent ju môže ešte zavolať).
-        if UserDefaults.standard.string(forKey: "rezim") == "Cisco",
-           ProcessInfo.processInfo.arguments.contains("--pri-prihlaseni") {
-            NSApp.terminate(nil)
-            return
+        let args = ProcessInfo.processInfo.arguments
+        let atLogin = args.contains("--lista") || args.contains("--pri-prihlaseni")
+        // Štart po prihlásení (LaunchAgent): režim pôvodné Cisco alebo „nespúšťať“ → hneď skončiť.
+        if atLogin {
+            let cfg = AdminConfig.load()
+            if UserDefaults.standard.string(forKey: "rezim") == "Cisco" || cfg.poPrihlaseni == "Nespustat" {
+                NSApp.terminate(nil)
+                return
+            }
         }
         NSApp.setActivationPolicy(.accessory)
-        Task { @MainActor in AppModel.shared.start() }
+        Task { @MainActor in
+            AppModel.shared.start()
+            // po prihlásení len ikona v lište (okno sa otvorí klikom na ikonu)
+            if atLogin && AppModel.shared.cfg.poPrihlaseni != "Okno" && AppModel.shared.openRequest == nil {
+                for w in NSApp.windows where (w.identifier?.rawValue ?? "").hasPrefix("main") { w.close() }
+            }
+        }
+        if atLogin {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                Task { @MainActor in
+                    if AppModel.shared.cfg.poPrihlaseni != "Okno" {
+                        for w in NSApp.windows where (w.identifier?.rawValue ?? "").hasPrefix("main") { w.close() }
+                    }
+                }
+            }
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    /// Otvorenie z Aplikácií / Launchpadu, keď už beží → okno bežiacej kópie.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        Task { @MainActor in AppModel.shared.openRequest = "main" }
+        return true
+    }
 
     /// Dvojklik na .p12 / pretiahnutie na ikonu aplikácie → výmena certifikátu.
     func application(_ application: NSApplication, open urls: [URL]) {
@@ -60,7 +95,7 @@ struct MenuBarLabel: View {
     @Environment(\.openWindow) var openWindow
 
     var body: some View {
-        Image(systemName: icon)
+        Image(nsImage: StatusIcon.make(filled: m.screen == .connected, dot: dot))
             .onChange(of: m.openRequest) { req in
                 guard let req else { return }
                 openWindow(id: req)
@@ -69,12 +104,45 @@ struct MenuBarLabel: View {
             }
     }
 
-    var icon: String {
+    /// Sivá = nepripojené, oranžová = treba sa znova prihlásiť / certifikát končí / kontrola našla problém, bez bodky = pripojené.
+    var dot: NSColor? {
         switch m.screen {
-        case .connected: return m.certWarning != nil ? "lock.shield.fill" : "lock.shield.fill"
-        case .connecting, .reconnecting: return "shield.lefthalf.filled"
-        case .login: return (m.notice == .outage || m.certWarning != nil) ? "exclamationmark.shield" : "shield"
+        case .connected: return m.certWarning != nil ? .systemOrange : nil
+        case .connecting, .reconnecting: return .systemBlue
+        case .login:
+            if m.notice == .outage || m.certWarning != nil { return .systemOrange }
+            return .systemGray
         }
+    }
+}
+
+/// Ikona štítu v hornej lište; farba štítu sa riadi lištou (svetlá/tmavá), bodka ukazuje stav.
+enum StatusIcon {
+    static func make(filled: Bool, dot: NSColor?) -> NSImage {
+        let size = NSSize(width: 20, height: 16)
+        let img = NSImage(size: size, flipped: false) { _ in
+            let cfg = NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)
+            if let sym = NSImage(systemSymbolName: filled ? "lock.shield.fill" : "shield", accessibilityDescription: nil)?
+                .withSymbolConfiguration(cfg) {
+                let r = NSRect(x: 1, y: (size.height - sym.size.height) / 2, width: sym.size.width, height: sym.size.height)
+                sym.draw(in: r)
+                if dot != nil {
+                    NSColor.labelColor.set()
+                    r.fill(using: .sourceAtop)
+                }
+            }
+            if let dot {
+                let d = NSRect(x: size.width - 8, y: 0.5, width: 7, height: 7)
+                NSColor.windowBackgroundColor.setFill()
+                NSBezierPath(ovalIn: d.insetBy(dx: -1, dy: -1)).fill()
+                dot.setFill()
+                NSBezierPath(ovalIn: d).fill()
+            }
+            return true
+        }
+        img.isTemplate = dot == nil
+        img.accessibilityDescription = "Firemná VPN"
+        return img
     }
 }
 
@@ -85,6 +153,9 @@ struct MenuItems: View {
 
     var body: some View {
         Text(statusLine)
+        if m.screen == .login {
+            Text("Firemná VPN – kliknite pre pripojenie")
+        }
         if m.screen == .connected {
             Text("\(m.selected?.server ?? "") · \(m.stats.clientIP)")
         }
@@ -103,6 +174,10 @@ struct MenuItems: View {
             Button("Vymeniť certifikát…") { m.openReplace(); open("main") }
         }
         Button("Certifikáty…") { open("certs") }
+        Button("Podrobnosti…") { open("details") }
+        if !m.quickProblems.isEmpty {
+            Button("Spustiť kontrolu (správca)…") { m.kontrolaPoInstalacii = false; open("kontrola") }
+        }
         Button("Nastaviť pripojenia…") { open("settings") }
         Menu("Vzhľad") {
             Button("Podľa systému") { setLook("") }
@@ -124,7 +199,7 @@ struct MenuItems: View {
         case .connected: return "Pripojené k \(m.selected?.name ?? "")"
         case .connecting: return "Pripájam…"
         case .reconnecting: return "Obnovujem spojenie…"
-        case .login: return m.notice == .outage ? "Spojenie sa prerušilo" : "Nepripojené"
+        case .login: return m.notice == .outage ? "Spojenie sa prerušilo" : "○  Nepripojené"
         }
     }
 

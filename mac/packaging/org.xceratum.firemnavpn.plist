@@ -6,7 +6,7 @@
 	<key>ProgramArguments</key>
 	<array>
 		<string>/Applications/FiremnaVPN.app/Contents/MacOS/FiremnaVPN</string>
-		<string>--pri-prihlaseni</string>
+		<string>--lista</string>
 	</array>
 	<key>RunAtLoad</key><true/>
 	<key>KeepAlive</key><false/>

@@ -7,6 +7,10 @@ set -u
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 SUPPORT="/Library/Application Support/FiremnaVPN"
 MAX=1048576
+VERZIA="__VERZIA__"
+APP=/Applications/FiremnaVPN.app
+TOOL="$APP/Contents/MacOS/firemnavpn-tool"
+AGENT=/Library/LaunchAgents/org.xceratum.firemnavpn.plist
 
 profile_dir() {
   if [ ! -d /opt/cisco/secureclient ] && [ -d /opt/cisco/anyconnect ]; then
@@ -30,6 +34,33 @@ restart_cisco() {
   done
   echo "služba Cisca sa nenašla" >&2
   return 1
+}
+
+# BypassDownloader v lokálnej politike Cisca: záloha → nový obsah → atomická výmena → reštart služby len pri zmene.
+bypass() {
+  local on="$1" restart="${2:-}"
+  [ -x "$TOOL" ] || { echo "chýba $TOOL" >&2; exit 3; }
+  local pol tmp ts
+  pol=$("$TOOL" cesta-politiky)
+  case "$pol" in /opt/cisco/secureclient/AnyConnectLocalPolicy.xml|/opt/cisco/anyconnect/AnyConnectLocalPolicy.xml) ;; *) echo "neplatná cesta: $pol" >&2; exit 3;; esac
+  [ -d "$(dirname "$pol")" ] || { echo "Cisco nie je nainštalované" >&2; exit 3; }
+  tmp=$(mktemp "$(dirname "$pol")/.AnyConnectLocalPolicy.XXXXXX")
+  "$TOOL" bypass "$on" "$pol" "$tmp"
+  case $? in
+    10) rm -f "$tmp"; echo "BypassDownloader: bez zmeny"; return 0;;
+    0) ;;
+    *) rm -f "$tmp"; exit 3;;
+  esac
+  if [ -f "$pol" ]; then
+    ts=$(date +%Y%m%d-%H%M%S)
+    mkdir -p "$SUPPORT/zaloha"
+    cp -p "$pol" "$SUPPORT/zaloha/AnyConnectLocalPolicy_$ts.xml"
+  fi
+  chown root:wheel "$tmp"; chmod 644 "$tmp"
+  mv -f "$tmp" "$pol"
+  echo "BypassDownloader: $on ($pol)"
+  [ "$restart" = "--restart" ] && { restart_cisco || true; }
+  return 0
 }
 
 cmd="${1:-}"
@@ -65,8 +96,29 @@ case "$cmd" in
   restart-cisco)
     restart_cisco
     ;;
+  verzia)
+    echo "$VERZIA"
+    ;;
+  bypassdownloader)
+    case "${1:-}" in on|off) ;; *) echo "použitie: bypassdownloader on|off [--restart]" >&2; exit 64;; esac
+    bypass "$1" "${2:-}"
+    ;;
+  agent)   # spúšťanie Firemnej VPN po prihlásení (LaunchAgent z aplikácie)
+    src="$APP/Contents/Resources/org.xceratum.firemnavpn.plist"
+    check_file "$src"
+    install -m 644 -o root -g wheel "$src" "$AGENT"
+    echo "LaunchAgent nainštalovaný"
+    ;;
+  certifikaty)   # súhrny osobných certifikátov všetkých používateľov (bez kľúčov), čo si zapísala ich Firemná VPN
+    for f in /Users/*/Library/Application\ Support/FiremnaVPN/certifikaty.json; do
+      [ -f "$f" ] && [ ! -L "$f" ] || continue
+      size=$(stat -f %z "$f"); [ "$size" -le 262144 ] || continue
+      u=$(stat -f %Su "$f")
+      printf '%s\t' "$u"; tr -d '\n' < "$f"; echo
+    done
+    ;;
   *)
-    echo "použitie: firemnavpn-helper test|ini SÚBOR|profil-pridaj SÚBOR…|profil-odstran NÁZOV|restart-cisco" >&2
+    echo "použitie: firemnavpn-helper test|verzia|ini SÚBOR|profil-pridaj SÚBOR…|profil-odstran NÁZOV|restart-cisco|bypassdownloader on|off [--restart]|agent|certifikaty" >&2
     exit 64
     ;;
 esac

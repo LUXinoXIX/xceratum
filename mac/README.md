@@ -1,4 +1,4 @@
-# Firemná VPN pre Mac (prototyp 0.1)
+# Firemná VPN pre Mac (prototyp 0.2)
 
 Vlastné okno nad Cisco Secure Client (`/opt/cisco/secureclient/bin/vpn`), rovnaké správanie ako Windows
 a Linux verzia: roletka pripojení, meno + heslo + 2FA kód, kroky pripájania, ikona v lište, výpadok spojenia,
@@ -16,6 +16,21 @@ Intel aj Apple čip.
   pridanie/odstránenie XML profilu, reštart služby Cisca); balík pridá pravidlo `/etc/sudoers.d/firemnavpn`,
   aby ho správcovia Macu mohli spustiť po overení Touch ID bez hesla. Používateľ, ktorý nie je správca,
   zadá meno a heslo správcu.
+
+## Novinky 0.2 (podľa Windows v8 a v9)
+
+- **Po prihlásení len ikona v hornej lište** (sivá bodka = nepripojené). Okno otvorí klik na ikonu alebo
+  spustenie z Aplikácií; druhá kópia sa nespustí. Správca volí v Nastaveniach → Všeobecné:
+  spustiť v lište / otvoriť okno / nespúšťať.
+- **BypassDownloader** v lokálnej politike Cisca (`AnyConnectLocalPolicy.xml`): balík ho zapne, nastavenia
+  ukazujú stav zo súboru a vedia ho zmeniť (záloha, reštart služby len pri zmene). Pri odinštalovaní sa nevracia.
+- **Kontrola inštalácie** (Nastavenia → Všeobecné → Kontrola inštalácie…, po každej inštalácii balíka aj sama):
+  Cisco a služba, profily, aplikácia a pomocník, nezaradené pripojenia, okno Cisca, BypassDownloader,
+  štart po prihlásení, Touch ID pre správcu, certifikáty, záznam inštalácie; „Opraviť všetko“ cez Touch ID.
+- **Podrobnosti** (ponuka v lište) so zbežnou kontrolou pri štarte a raz denne – bez notifikácie.
+- **Certifikáty:** sledujú sa len certifikáty na prihlásenie; prázdny zoznam vydavateľov = všetky.
+  Nastavenia správcu ukazujú certifikáty všetkých používateľov Macu (z ich poslednej kontroly) aj Macu samotného.
+- Okno Pripojené: riadok **Prenesené ↑ odoslané ↓ prijaté**.
 
 ## Inštalácia (z GitHubu, bez kompilovania)
 

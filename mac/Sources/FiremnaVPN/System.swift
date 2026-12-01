@@ -278,6 +278,97 @@ enum CertStore {
         return CertInfo(id: sha1, subject: subject, issuer: issuer, notAfter: notAfter, hasKey: hasKey)
     }
 
+    /// Certifikát na prihlásenie: bez EKU, alebo EKU obsahuje Client Authentication / ľubovoľné použitie.
+    static func isClientAuth(_ cert: SecCertificate) -> Bool {
+        let keys = [kSecOIDExtendedKeyUsage] as CFArray
+        guard let vals = SecCertificateCopyValues(cert, keys, nil) as? [String: Any],
+              let eku = vals[kSecOIDExtendedKeyUsage as String] as? [String: Any],
+              let list = eku[kSecPropertyKeyValue as String] as? [Any] else { return true }
+        let clientAuth: [UInt8] = [0x2B, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x02]   // 1.3.6.1.5.5.7.3.2
+        let anyEKU: [UInt8] = [0x55, 0x1D, 0x25, 0x00]                                // 2.5.29.37.0
+        for item in list {
+            guard let d = item as? Data else { continue }
+            let b = [UInt8](d)
+            if b.count >= 4, b.suffix(clientAuth.count).elementsEqual(clientAuth) || b.suffix(anyEKU.count).elementsEqual(anyEKU) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Certifikáty Macu na prihlásenie (systémová kľúčenka) – čitateľné aj bez práv správcu.
+    static func systemCerts() -> [CertInfo] {
+        let r = Shell.run("/usr/bin/security", ["find-certificate", "-a", "-p", "/Library/Keychains/System.keychain"])
+        var out: [CertInfo] = []
+        var rest = Substring(r.out)
+        while let b = rest.range(of: "-----BEGIN CERTIFICATE-----"),
+              let e = rest.range(of: "-----END CERTIFICATE-----", range: b.upperBound..<rest.endIndex) {
+            let b64 = rest[b.upperBound..<e.lowerBound].filter { !$0.isWhitespace }
+            if let der = Data(base64Encoded: String(b64)), let c = SecCertificateCreateWithData(nil, der as CFData),
+               isClientAuth(c) {
+                let i = info(c, hasKey: false)
+                // len certifikáty vydané pre Mac, nie CA (CA má vydavateľa = seba alebo je bez EKU)
+                if i.subject != i.issuer, hasEKU(c), !out.contains(where: { $0.id == i.id }) { out.append(i) }
+            }
+            rest = rest[e.upperBound...]
+        }
+        return out
+    }
+
+    static func hasEKU(_ cert: SecCertificate) -> Bool {
+        let vals = SecCertificateCopyValues(cert, [kSecOIDExtendedKeyUsage] as CFArray, nil) as? [String: Any]
+        return vals?[kSecOIDExtendedKeyUsage as String] != nil
+    }
+
+    /// Súhrn vlastných certifikátov (bez kľúčov) pre nastavenia správcu – „všetci používatelia“.
+    static func writeSummary(_ certs: [CertInfo]) {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let url = base.appendingPathComponent("FiremnaVPN/certifikaty.json")
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let iso = ISO8601DateFormatter()
+        let list: [[String: String]] = certs.map {
+            ["id": $0.id, "subject": $0.subject, "issuer": $0.issuer, "notAfter": iso.string(from: $0.notAfter)]
+        }
+        let obj: [String: Any] = ["zistene": iso.string(from: Date()), "certifikaty": list]
+        if let d = try? JSONSerialization.data(withJSONObject: obj) { try? d.write(to: url, options: .atomic) }
+    }
+
+    struct OwnedCert: Identifiable {
+        var account: String
+        var cert: CertInfo
+        var seen: Date?
+        var id: String { account + "|" + cert.id }
+    }
+
+    /// Certifikáty všetkých používateľov (cez pomocníka – len pre správcu) + systémová kľúčenka.
+    @MainActor
+    static func allUsers() -> [OwnedCert] {
+        var out: [OwnedCert] = []
+        let iso = ISO8601DateFormatter()
+        let me = NSUserName()
+        var users: [(String, String)] = []
+        if Admin.helperReady() {
+            let r = Shell.run("/usr/bin/sudo", ["-n", Admin.helper, "certifikaty"])
+            for line in r.out.split(separator: "\n") {
+                let parts = line.split(separator: "\t", maxSplits: 1).map(String.init)
+                if parts.count == 2 { users.append((parts[0], parts[1])) }
+            }
+        }
+        for (user, json) in users where user != me {
+            guard let o = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
+                  let list = o["certifikaty"] as? [[String: String]] else { continue }
+            let seen = (o["zistene"] as? String).flatMap { iso.date(from: $0) }
+            for c in list {
+                guard let id = c["id"], let na = c["notAfter"].flatMap({ iso.date(from: $0) }) else { continue }
+                out.append(OwnedCert(account: user, cert: CertInfo(id: id, subject: c["subject"] ?? "?", issuer: c["issuer"] ?? "",
+                                                                    notAfter: na), seen: seen))
+            }
+        }
+        out += identities().map { OwnedCert(account: me, cert: $0, seen: nil) }
+        out += systemCerts().map { OwnedCert(account: "Mac", cert: $0, seen: nil) }
+        return out
+    }
+
     /// Identity (certifikát + súkromný kľúč) v kľúčenkách používateľa.
     static func identities() -> [CertInfo] {
         let q: [String: Any] = [kSecClass as String: kSecClassIdentity,
@@ -288,7 +379,7 @@ enum CertStore {
         var out: [CertInfo] = []
         for idt in arr {
             var cert: SecCertificate?
-            if SecIdentityCopyCertificate(idt, &cert) == errSecSuccess, let c = cert {
+            if SecIdentityCopyCertificate(idt, &cert) == errSecSuccess, let c = cert, isClientAuth(c) {
                 let i = info(c, hasKey: true)
                 if !out.contains(where: { $0.id == i.id }) { out.append(i) }
             }
@@ -388,6 +479,38 @@ enum CiscoSystem {
 
     static func serviceLabel() -> String? {
         serviceLabels.first { Shell.run("/bin/launchctl", ["print", "system/\($0)"]).code == 0 }
+    }
+
+    static func serviceRunning() -> Bool {
+        Shell.run("/usr/bin/pgrep", ["-f", "vpnagentd|AnyConnect VPN Service"]).code == 0
+    }
+
+    static let agentPlist = "/Library/LaunchAgents/org.xceratum.firemnavpn.plist"
+
+    /// Spúšťa sa Firemná VPN po prihlásení (LaunchAgent je a nie je vypnutý pre tohto používateľa)?
+    static func agentEnabled() -> Bool {
+        guard FileManager.default.fileExists(atPath: agentPlist) else { return false }
+        let out = Shell.run("/bin/launchctl", ["print-disabled", "gui/\(uid)"]).out
+        return !out.split(separator: "\n").contains { $0.contains("\"\(AppInfo.agentLabel)\"") && ($0.contains("disabled") || $0.contains("true")) }
+    }
+
+    static func enableAgent() {
+        Shell.run("/bin/launchctl", ["enable", "gui/\(uid)/\(AppInfo.agentLabel)"])
+    }
+
+    /// Verzia nainštalovaného balíka (pkgutil), nil = balík nie je zaznamenaný.
+    static func pkgVersion() -> String? {
+        let r = Shell.run("/usr/sbin/pkgutil", ["--pkg-info", "org.xceratum.firemnavpn.pkg"])
+        guard r.code == 0 else { return nil }
+        return r.out.split(separator: "\n").first { $0.hasPrefix("version:") }.map { $0.dropFirst(8).trimmingCharacters(in: .whitespaces) }
+    }
+
+    /// Verzia pomocníka správcu (riadok VERZIA= v skripte – čitateľný bez práv správcu).
+    static func helperVersion() -> String? {
+        guard let d = FileManager.default.contents(atPath: "/Library/PrivilegedHelperTools/firemnavpn-helper") else { return nil }
+        let s = String(decoding: d, as: UTF8.self)
+        guard let r = s.range(of: #"VERZIA="([^"]*)""#, options: .regularExpression) else { return nil }
+        return String(s[r]).replacingOccurrences(of: "VERZIA=", with: "").replacingOccurrences(of: "\"", with: "")
     }
 
     /// Je okno Cisca vypnuté pre tohto používateľa?
