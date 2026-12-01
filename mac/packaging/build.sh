@@ -22,6 +22,11 @@ fi
 cp "$BIN" "$APP/Contents/MacOS/FiremnaVPN"
 TOOLBIN="$(dirname "$BIN")/firemnavpn-tool"
 [ -f "$TOOLBIN" ] || TOOLBIN="$(dirname "$BIN")/FiremnaVPNTool"
+if [ ! -f "$TOOLBIN" ]; then
+  swift build -c release --arch arm64 --arch x86_64 --product firemnavpn-tool || swift build -c release --product firemnavpn-tool
+  TOOLBIN=$(find .build -type f -name firemnavpn-tool -path "*elease*" | grep -v dSYM | head -1)
+fi
+[ -f "$TOOLBIN" ] || { echo "error: nenašiel sa firemnavpn-tool; $(ls "$(dirname "$BIN")" | tr '\n' ' ')"; exit 1; }
 cp "$TOOLBIN" "$APP/Contents/MacOS/firemnavpn-tool"
 cp packaging/org.xceratum.firemnavpn.plist "$APP/Contents/Resources/"
 sed -e "s/__VERZIA__/$VERZIA/" -e "s/__BUILD__/$BUILD/" packaging/Info.plist > "$APP/Contents/Info.plist"
