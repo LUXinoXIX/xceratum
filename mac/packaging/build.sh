@@ -36,6 +36,7 @@ chmod 755 "$OUT/root/Library/PrivilegedHelperTools/firemnavpn-helper"
 lipo -info "$APP/Contents/MacOS/FiremnaVPN" || true
 
 echo "== Podpis (ad-hoc; Developer ID + notarizácia neskôr)"
+codesign --force --sign - --timestamp=none "$APP/Contents/MacOS/firemnavpn-tool"
 codesign --force --sign - --timestamp=none "$APP"
 
 echo "== Balík .pkg"
