@@ -31,6 +31,7 @@ public struct Stats: Sendable, Equatable {
     public var proto = ""
     public var cipher = ""
     public var tunnelMode = ""
+    public var raw = ""
     public init() {}
 }
 
@@ -82,8 +83,13 @@ public final class CiscoCLI: @unchecked Sendable {
 
     // MARK: jednoduché príkazy
 
+    /// Krátke príkazy (state, stats, hosts…) idú po jednom – súbežné klienty Cisca si prekážajú.
+    static let runLock = NSLock()
+
     public func run(_ args: [String], timeout: TimeInterval = 20) -> String {
         guard let path else { return "" }
+        CiscoCLI.runLock.lock()
+        defer { CiscoCLI.runLock.unlock() }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: path)
         p.arguments = args
@@ -419,7 +425,7 @@ public final class CiscoCLI: @unchecked Sendable {
     }
 
     /// Diagnostika pri nečakanom odpojení: stav Cisca a posledné správy služby Cisca zo systémového logu.
-    public func logDrop(_ reason: String) {
+    public func logDrop(_ reason: String, trigger: String = "") {
         let st = run(["state"], timeout: 15)
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/log")
@@ -438,7 +444,8 @@ public final class CiscoCLI: @unchecked Sendable {
             let lines = String(decoding: box.data, as: UTF8.self).split(separator: "\n")
             sys = lines.suffix(150).joined(separator: "\n")
         }
-        writeLog("výpadok: " + reason, st + "\n--- systémový log Cisca (posledné 3 min) ---\n" + sys, "")
+        let trig = trigger.isEmpty ? "" : "--- výpis, podľa ktorého aplikácia usúdila výpadok ---\n" + trigger + "\n--- stav o chvíľu neskôr ---\n"
+        writeLog("výpadok: " + reason, trig + st + "\n--- systémový log Cisca (posledné 3 min) ---\n" + sys, "")
     }
 
     func friendly(_ output: String, _ prof: VpnProfile) -> (String, String) {
@@ -573,8 +580,12 @@ public enum CiscoParse {
         return names
     }
 
+    /// Stav VPN. Berie sa len riadok „Connection State:“ alebo hlásenie „>> state:“ –
+    /// nie „Management Connection State: Disconnected (disabled)“ (manažérsky tunel Cisca),
+    /// ktorý je vo výpise `vpn stats` za stavom VPN a inak by vyzeral ako výpadok.
     public static func state(_ out: String) -> String {
-        allMatches(#"state:\s*(\w+)"#, in: out).last ?? "Unknown"
+        if let s = firstMatch(#"^\s*Connection State:\s*(\w+)"#, in: out) { return s }
+        return allMatches(#"(?m)^\s*(?:VPN>\s*)?>>\s*state:\s*(\w+)"#, in: out).last ?? "Unknown"
     }
 
     public static func stats(_ out: String) -> Stats {
@@ -586,7 +597,8 @@ public enum CiscoParse {
             let digits = grab(label).filter(\.isNumber)
             return digits.isEmpty ? nil : Int(digits)
         }
-        st.state = allMatches(#"state:\s*(\w+)"#, in: out).last ?? grab("Connection State")
+        st.state = state(out)
+        st.raw = out
         st.clientIP = grab(#"Client Address \(IPv4\)"#)
         st.server = grab("Server Address")
         st.proto = grab("Protocol")

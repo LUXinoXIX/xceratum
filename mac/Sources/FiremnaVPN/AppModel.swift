@@ -390,14 +390,14 @@ final class AppModel: ObservableObject {
             } else if s == "reconnecting" {
                 screen = .reconnecting
             } else if s == "disconnected" && !userDisconnect {
-                outage()
+                confirmDrop(st)
             }
         case .reconnecting:
             if s == "connected" {
                 screen = .connected
                 stats = st
             } else if s == "disconnected" {
-                outage()
+                confirmDrop(st)
             }
         case .login:
             if s == "connected" {
@@ -410,9 +410,36 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func outage() {
+    private var confirmingDrop = false
+
+    /// Výpadok sa nehlási z jedného čítania: o 2 s sa stav overí samostatným `vpn state`.
+    /// Ak Cisco hlási pripojenie, okno ostáva „Pripojené“ a do logu ide len poznámka.
+    private func confirmDrop(_ st: Stats) {
+        guard !confirmingDrop else { return }
+        confirmingDrop = true
         let c = cli
-        Task.detached { c.logDrop("Cisco hlási Disconnected, používateľ neodpájal") }
+        let first = st.raw
+        Task.detached {
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            let again = c.state()
+            await MainActor.run {
+                let m = AppModel.shared
+                m.confirmingDrop = false
+                guard m.screen == .connected || m.screen == .reconnecting, !m.userDisconnect else { return }
+                if again == "Connected" {
+                    c.writeLog("falošný výpadok (Cisco je pripojené)", first, "")
+                } else if again == "Reconnecting" {
+                    m.screen = .reconnecting
+                } else {
+                    m.outage(first)
+                }
+            }
+        }
+    }
+
+    private func outage(_ raw: String = "") {
+        let c = cli
+        Task.detached { c.logDrop("Cisco hlási Disconnected, používateľ neodpájal", trigger: raw) }
         screen = .login
         notice = .outage
         failAt = nil

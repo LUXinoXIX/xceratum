@@ -170,6 +170,7 @@ final class ParseTests: XCTestCase {
           >> state: Connected
         [ Connection Information ]
             Connection State:           Connected
+            Management Connection State: Disconnected (disabled)
             Duration:                   01:02:03
             Client Address (IPv4):      10.20.30.40
             Server Address:             198.51.100.7
@@ -178,8 +179,10 @@ final class ParseTests: XCTestCase {
             Protocol:                   IKEv2/IPsec NAT-T
         """
         let s = CiscoParse.stats(stats)
-        XCTAssertEqual(s.state, "Connected")
+        XCTAssertEqual(s.state, "Connected", "riadok manažérskeho tunela nesmie prebiť stav VPN")
         XCTAssertEqual(s.duration, 3723)
+        // výpis `vpn state` bez riadku Connection State
+        XCTAssertEqual(CiscoParse.state("  >> state: Unknown\nVPN>   >> state: Connected\n  >> registered with local VPN subsystem.\n"), "Connected")
         XCTAssertEqual(s.clientIP, "10.20.30.40")
         XCTAssertEqual(s.bytesReceived, 19818086)
         XCTAssertEqual(s.proto, "IKEv2/IPsec NAT-T")
@@ -255,6 +258,7 @@ final class ConnectTests: XCTestCase {
     let prof = VpnProfile(hostName: "Firma A", name: "Firma A", auth: .menoHeslo)
 
     func testSimpleCommands() {
+        XCTAssertEqual(cli.stats().state, "Disconnected")
         XCTAssertEqual(cli.version(), "5.1.13.177")
         XCTAssertEqual(cli.hosts(), ["Firma B EAP+2FA", "Firma A"])
         XCTAssertEqual(cli.state(), "Disconnected")

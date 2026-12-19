@@ -141,6 +141,17 @@ class Stats:
 STEP_LABELS = ["Služba Cisca (vpnagentd) beží", "Kontaktujem server", "Overujem prihlásenie", "Nastavujem pripojenie"]
 
 _STEP_CONNECTING = re.compile(r"establishing|state:\s*connecting|reconnecting|connecting to", re.I)
+
+
+def parse_state(out: str) -> str:
+    """Stav VPN z výpisu Cisca. Len „Connection State:“ alebo „>> state:“ – nie
+    „Management Connection State: Disconnected (disabled)“, ktorý je vo `vpn stats`
+    za stavom VPN a inak by vyzeral ako výpadok."""
+    m = re.search(r"^\s*Connection State:\s*(\w+)", out, re.I | re.M)
+    if m:
+        return m.group(1)
+    ms = re.findall(r"^\s*(?:VPN>\s*)?>>\s*state:\s*(\w+)", out, re.I | re.M)
+    return ms[-1] if ms else "Unknown"
 _LOGIN_FAILED = re.compile(r"login failed|authentication failed|access denied|login denied", re.I)
 _OTHER = re.compile(r"connect capability is unavailable|another .*(acquired|running)", re.I)
 _UNTRUSTED = re.compile(r"untrusted|security threat|certificate|not trusted|change the setting", re.I)
@@ -199,9 +210,7 @@ class CiscoCli:
         return names
 
     def state(self) -> str:
-        out = self.run("state", timeout=20)
-        ms = re.findall(r"state:\s*(\w+)", out, re.I)
-        return ms[-1] if ms else "Unknown"
+        return parse_state(self.run("state", timeout=20))
 
     def stats(self) -> Stats:
         out = self.run("stats", timeout=20)
@@ -216,8 +225,7 @@ class CiscoCli:
             v = re.sub(r"[^\d]", "", v)
             return int(v) if v else None
 
-        ms = re.findall(r"state:\s*(\w+)", out, re.I)
-        st.state = ms[-1] if ms else grab("Connection State")
+        st.state = parse_state(out)
         st.client_ip = grab(r"Client Address \(IPv4\)")
         st.client_ipv6 = grab(r"Client Address \(IPv6\)")
         st.server = grab("Server Address")
