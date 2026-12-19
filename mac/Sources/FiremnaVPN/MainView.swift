@@ -15,20 +15,22 @@ struct MainView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 10) {
                 switch m.screen {
                 case .login, .connecting: loginBody
                 case .connected: connectedBody
                 case .reconnecting: reconnectingBody
                 }
             }
-            .padding(.horizontal, 28)
-            .padding(.top, 24)
-            .padding(.bottom, 20)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .padding(.horizontal, 20)
+            .padding(.top, 16)
+            .padding(.bottom, 16)
+            .frame(maxWidth: .infinity, alignment: .top)
             footer
         }
-        .frame(width: 440, height: windowHeight)
+        // kompaktné okno (plátno I): šírka 400 px, výška podľa obsahu
+        .frame(width: 400)
+        .fixedSize(horizontal: false, vertical: true)
         .background(p.window)
         .foregroundStyle(p.text)
         .ignoresSafeArea()
@@ -49,43 +51,32 @@ struct MainView: View {
     // MARK: hlavička a päta
 
     var header: some View {
-        HStack(spacing: 14) {
-            Image(systemName: "lock.shield").font(.system(size: 36, weight: .light))
+        HStack(alignment: .center, spacing: 12) {
+            Image(systemName: "lock.shield").font(.system(size: 26, weight: .light))
             VStack(alignment: .leading, spacing: 1) {
-                Text("Firemná VPN").font(.system(size: 15, weight: .bold))
-                Text("Cisco Secure Client").font(.system(size: 11)).foregroundStyle(p.headerSub)
-            }
-            Rectangle().fill(.white.opacity(0.55)).frame(width: 1, height: 40)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(caption).font(.system(size: 11)).foregroundStyle(p.headerSub)
-                Text(m.selected?.name ?? "—").font(.system(size: 14, weight: .semibold)).lineLimit(1)
+                Text("Firemná VPN").font(.system(size: 14, weight: .bold))
+                Text(caption + (m.selected.map { " · " + $0.name } ?? ""))
+                    .font(.system(size: 11)).foregroundStyle(p.headerSub).lineLimit(1).truncationMode(.middle)
             }
             Spacer()
             GearMenu().environmentObject(m)
         }
         .foregroundStyle(.white)
-        .padding(.leading, 22)
-        .padding(.trailing, 16)
-        .padding(.top, 28)
-        .frame(height: 112)
+        .padding(.leading, 18)
+        .padding(.trailing, 8)
+        .padding(.top, 26)
+        .frame(height: 72)
         .frame(maxWidth: .infinity)
         .background(p.header)
         .overlay(alignment: .bottom) { Rectangle().fill(p.line).frame(height: 1) }
     }
 
-    /// Pri zozname volieb (2–3 pripojenia) je okno vyššie, aby sa zmestili aj polia prihlásenia.
-    var windowHeight: CGFloat {
-        let n = m.visibleItems.count
-        guard m.screen == .login || m.screen == .connecting, n > 1, n <= ProfileMenu.listLimit else { return 740 }
-        return 740 + CGFloat(n) * 50
-    }
-
     var caption: String {
         switch m.screen {
-        case .login: return "Pripojenie k"
-        case .connecting: return "Pripájam k"
-        case .connected: return "Pripojené k"
-        case .reconnecting: return "Obnovujem"
+        case .login: return m.notice == .outage ? "spojenie sa prerušilo" : "nepripojené"
+        case .connecting: return "pripájam"
+        case .connected: return "pripojené"
+        case .reconnecting: return "obnovujem spojenie"
         }
     }
 
@@ -98,8 +89,8 @@ struct MainView: View {
         }
         .font(.system(size: 11))
         .foregroundStyle(p.muted)
-        .padding(.horizontal, 28)
-        .frame(height: 36)
+        .padding(.horizontal, 20)
+        .frame(height: 30)
         .overlay(alignment: .top) { Rectangle().fill(p.line).frame(height: 1) }
     }
 
@@ -176,7 +167,7 @@ struct MainView: View {
                 Text("Cisco nemá XML profil. Požiadajte správcu o inštalačný balík s profilmi.")
             }
         }
-        Spacer(minLength: 0)
+        Spacer(minLength: 4)
         if busy {
             StepsView(step: m.step, failAt: nil).padding(12)
                 .background(RoundedRectangle(cornerRadius: 8).fill(p.field))
@@ -271,9 +262,9 @@ struct MainView: View {
         VStack(spacing: 10) {
             ZStack {
                 Circle().fill(p.okBg).overlay(Circle().stroke(p.okBorder, lineWidth: 2))
-                Image(systemName: "checkmark").font(.system(size: 40, weight: .semibold)).foregroundStyle(p.ok)
-            }.frame(width: 92, height: 92)
-            Text("Pripojené").font(.system(size: 22, weight: .bold))
+                Image(systemName: "checkmark").font(.system(size: 28, weight: .semibold)).foregroundStyle(p.ok)
+            }.frame(width: 64, height: 64)
+            Text("Pripojené").font(.system(size: 20, weight: .bold))
             Text("Firemná sieť je dostupná.").font(.system(size: 13)).foregroundStyle(p.muted)
         }
         .frame(maxWidth: .infinity)
@@ -315,8 +306,8 @@ struct MainView: View {
             ZStack {
                 Circle().fill(p.orBg).overlay(Circle().stroke(p.orBorder, lineWidth: 2))
                 ProgressView().controlSize(.large)
-            }.frame(width: 92, height: 92)
-            Text("Obnovujem spojenie…").font(.system(size: 22, weight: .bold))
+            }.frame(width: 64, height: 64)
+            Text("Obnovujem spojenie…").font(.system(size: 20, weight: .bold))
             Text("Spojenie so serverom \(m.selected?.server ?? "") vypadlo, Cisco ho obnovuje.")
                 .font(.system(size: 13)).foregroundStyle(p.muted).multilineTextAlignment(.center)
         }
@@ -343,14 +334,14 @@ struct FieldBox<Content: View>: View {
     var body: some View {
         let p = Palette(scheme)
         HStack(spacing: 12) {
-            Image(systemName: icon).font(.system(size: 16)).foregroundStyle(p.muted).frame(width: 22)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(caption).font(.system(size: 12)).foregroundStyle(p.muted)
-                content.textFieldStyle(.plain).font(.system(size: 16, weight: .medium))
+            Image(systemName: icon).font(.system(size: 15)).foregroundStyle(p.muted).frame(width: 20)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(caption).font(.system(size: 11)).foregroundStyle(p.muted)
+                content.textFieldStyle(.plain).font(.system(size: 15, weight: .medium))
             }
         }
         .padding(.horizontal, 14)
-        .frame(height: 58)
+        .frame(height: 48)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 8).fill(p.field))
         .overlay(RoundedRectangle(cornerRadius: 8)
@@ -365,7 +356,7 @@ struct ProfileMenu: View {
     @Environment(\.colorScheme) var scheme
     @Environment(\.isEnabled) var enabled
     @State private var open = false
-    static let listLimit = 3
+    static let listLimit = 0   // plátno I: vždy rozbaľovací zoznam
 
     var body: some View {
         let p = Palette(scheme)
@@ -427,30 +418,26 @@ struct ProfileMenu: View {
             HStack(spacing: 12) {
                 Image(systemName: "globe").font(.system(size: 18)).foregroundStyle(p.accent).frame(width: 22)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(m.selected?.name ?? "—").font(.system(size: 16, weight: .semibold)).foregroundStyle(p.text)
+                    Text(m.selected?.name ?? "—").font(.system(size: 15, weight: .semibold)).foregroundStyle(p.text)
                     if let s = m.selected {
-                        Text(subtitle(s)).font(.system(size: 12)).foregroundStyle(p.muted).lineLimit(1).truncationMode(.middle)
+                        Text(subtitle(s)).font(.system(size: 11)).foregroundStyle(p.muted).lineLimit(1).truncationMode(.middle)
                     }
                 }
                 Spacer(minLength: 8)
-                HStack(spacing: 4) {
-                    Text("Zmeniť").font(.system(size: 13, weight: .semibold))
-                    Image(systemName: "chevron.down").font(.system(size: 10, weight: .bold))
-                }
-                .foregroundStyle(p.accent)
-                .padding(.horizontal, 10)
-                .frame(height: 28)
-                .background(RoundedRectangle(cornerRadius: 6).fill(p.accent.opacity(0.12)))
+                Image(systemName: "chevron.up.chevron.down").font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(p.accent)
+                    .frame(width: 24, height: 24)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(p.accent.opacity(0.12)))
             }
             .padding(.horizontal, 12)
-            .padding(.vertical, 10)
+            .frame(height: 48)
             .frame(maxWidth: .infinity)
             .background(RoundedRectangle(cornerRadius: 8).fill(p.window))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.fieldBorder))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Pripojenie: \(m.selected?.name ?? ""), zmeniť")
+        .accessibilityLabel("Pripojenie: \(m.selected?.name ?? ""), vybrať iné")
         .popover(isPresented: $open, arrowEdge: .bottom) {
             VStack(alignment: .leading, spacing: 2) {
                 ForEach(items) { it in

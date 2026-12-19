@@ -84,7 +84,7 @@ struct PrimaryButtonStyle: ButtonStyle {
         let p = Palette(scheme)
         configuration.label
             .font(.system(size: 16, weight: .semibold))
-            .frame(maxWidth: .infinity, minHeight: 48)
+            .frame(maxWidth: .infinity, minHeight: 44)
             .foregroundStyle(secondary ? p.text : (enabled ? p.onAccent : p.onDisabled))
             .background(RoundedRectangle(cornerRadius: 8).fill(secondary ? Color.clear : (enabled ? p.accent : p.disabled)))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(secondary ? p.fieldBorder : .clear))
