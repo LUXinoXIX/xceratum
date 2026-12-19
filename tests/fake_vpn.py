@@ -50,7 +50,9 @@ def main():
         return
     if args == ["stats"]:
         out(HEADER + f"  >> state: {state()}\n[ Connection Information ]\n\n    Tunnel Mode (IPv4):         Tunnel All Traffic\n"
-            f"    Connection State:           {state()}\n    Duration:                   01:02:03\n\n"
+            f"    Connection State:           {state()}\n"
+            "    Management Connection State: Disconnected (disabled)\n"
+            "    Duration:                   01:02:03\n\n"
             "[ Address Information ]\n\n    Client Address (IPv4):      10.20.30.40\n    Server Address:             198.51.100.7\n\n"
             "[ Bytes ]\n\n    Bytes Sent:                 4404019\n    Bytes Received:             19818086\n\n"
             "[ Transport Information ]\n\n    Protocol:                   IKEv2/IPsec NAT-T\n    Protocol Cipher:            AES_256_GCM\n\n"

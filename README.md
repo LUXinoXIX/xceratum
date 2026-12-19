@@ -12,10 +12,10 @@ Balíky sú univerzálne – ten istý súbor ide na x64 aj ARM. Hotové sú v z
 
 ```bash
 # Ubuntu 24.04 / 26.04 (PyQt6 sa doinštaluje z repozitára)
-sudo apt install ./vpn-pripojenie_1.1.0_all.deb
+sudo apt install ./vpn-pripojenie_1.1.1_all.deb
 # Ubuntu 22.04: to isté; PyQt6 sa pri inštalácii stiahne do /opt/vpn-pripojenie/venv
 # Fedora
-sudo dnf install ./vpn-pripojenie-1.1.0-1.noarch.rpm
+sudo dnf install ./vpn-pripojenie-1.1.1-1.noarch.rpm
 ```
 
 Po inštalácii: **VPN Pripojenie** v ponuke aplikácií, po prihlásení sa spúšťa samo (ikona v lište,
