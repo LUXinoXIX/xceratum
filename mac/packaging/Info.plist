@@ -8,6 +8,8 @@
 	<key>CFBundleName</key><string>Firemná VPN</string>
 	<key>CFBundleDisplayName</key><string>Firemná VPN</string>
 	<key>CFBundlePackageType</key><string>APPL</string>
+	<key>CFBundleIconFile</key><string>AppIcon</string>
+	<key>CFBundleIconName</key><string>AppIcon</string>
 	<key>CFBundleShortVersionString</key><string>__VERZIA__</string>
 	<key>CFBundleVersion</key><string>__BUILD__</string>
 	<key>LSMinimumSystemVersion</key><string>13.0</string>

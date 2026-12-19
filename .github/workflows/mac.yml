@@ -47,6 +47,7 @@ jobs:
         run: |
           pkgutil --payload-files dist/*.pkg | grep -q FiremnaVPN.app/Contents/MacOS/FiremnaVPN
           lipo -archs dist/root/Applications/FiremnaVPN.app/Contents/MacOS/FiremnaVPN
+          test -s dist/root/Applications/FiremnaVPN.app/Contents/Resources/AppIcon.icns
 
       - uses: actions/upload-artifact@v4
         with:

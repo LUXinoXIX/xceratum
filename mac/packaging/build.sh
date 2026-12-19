@@ -29,6 +29,7 @@ fi
 [ -f "$TOOLBIN" ] || { echo "error: nenašiel sa firemnavpn-tool; $(ls "$(dirname "$BIN")" | tr '\n' ' ')"; exit 1; }
 cp "$TOOLBIN" "$APP/Contents/MacOS/firemnavpn-tool"
 cp packaging/org.xceratum.firemnavpn.plist "$APP/Contents/Resources/"
+cp packaging/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"   # ikona variant A (zdroj AppIcon.svg)
 sed -e "s/__VERZIA__/$VERZIA/" -e "s/__BUILD__/$BUILD/" packaging/Info.plist > "$APP/Contents/Info.plist"
 cp packaging/org.xceratum.firemnavpn.plist "$OUT/root/Library/LaunchAgents/"
 sed "s/__VERZIA__/$VERZIA/" packaging/firemnavpn-helper > "$OUT/root/Library/PrivilegedHelperTools/firemnavpn-helper"
