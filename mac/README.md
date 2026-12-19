@@ -1,4 +1,4 @@
-# Firemná VPN pre Mac (prototyp 0.2)
+# Firemná VPN pre Mac (prototyp 0.3)
 
 Vlastné okno nad Cisco Secure Client (`/opt/cisco/secureclient/bin/vpn`), rovnaké správanie ako Windows
 a Linux verzia: roletka pripojení, meno + heslo + 2FA kód, kroky pripájania, ikona v lište, výpadok spojenia,
@@ -16,6 +16,13 @@ Intel aj Apple čip.
   pridanie/odstránenie XML profilu, reštart služby Cisca); balík pridá pravidlo `/etc/sudoers.d/firemnavpn`,
   aby ho správcovia Macu mohli spustiť po overení Touch ID bez hesla. Používateľ, ktorý nie je správca,
   zadá meno a heslo správcu.
+
+## Novinky 0.3
+
+- **Jasnejší výber pripojenia:** nadpis „KAM SA PRIPOJIŤ“; pri 2–3 pripojeniach sú všetky viditeľné naraz
+  ako voľby (vybrané má modrý rámik a fajku, pod názvom spôsob prihlásenia a server); pri viacerých jedno pole
+  s tlačidlom „Zmeniť ▾“. Tlačidlo dole hovorí, kam sa pripája („Pripojiť k …“). Jedno pripojenie → bez výberu.
+- 0.2.1: oprava falošného výpadku (stav VPN sa berie len z „Connection State“, nie z riadku manažérskeho tunela).
 
 ## Novinky 0.2 (podľa Windows v8 a v9)
 

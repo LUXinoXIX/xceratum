@@ -28,7 +28,7 @@ struct MainView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             footer
         }
-        .frame(width: 440, height: 740)
+        .frame(width: 440, height: windowHeight)
         .background(p.window)
         .foregroundStyle(p.text)
         .ignoresSafeArea()
@@ -71,6 +71,13 @@ struct MainView: View {
         .frame(maxWidth: .infinity)
         .background(p.header)
         .overlay(alignment: .bottom) { Rectangle().fill(p.line).frame(height: 1) }
+    }
+
+    /// Pri zozname volieb (2–3 pripojenia) je okno vyššie, aby sa zmestili aj polia prihlásenia.
+    var windowHeight: CGFloat {
+        let n = m.visibleItems.count
+        guard m.screen == .login || m.screen == .connecting, n > 1, n <= ProfileMenu.listLimit else { return 740 }
+        return 740 + CGFloat(n) * 50
     }
 
     var caption: String {
@@ -177,7 +184,7 @@ struct MainView: View {
             Button("Zrušiť") { m.cancelConnect() }.buttonStyle(PrimaryButtonStyle(secondary: true))
         } else {
             noticeView
-            Button("Pripojiť") { Task { await m.connect() } }
+            Button(m.visibleItems.count > 1 ? "Pripojiť k \(prof?.name ?? "")" : "Pripojiť") { Task { await m.connect() } }
                 .buttonStyle(PrimaryButtonStyle())
                 .keyboardShortcut(.defaultAction)
                 .disabled(prof == nil || !m.cli.available)
@@ -351,39 +358,123 @@ struct FieldBox<Content: View>: View {
     }
 }
 
+/// Výber pripojenia (plátno H): do 3 pripojení zoznam volieb (H1), viac → pole s tlačidlom „Zmeniť“ (H2/H3).
+/// Pri jednom pripojení sa výber nezobrazí.
 struct ProfileMenu: View {
     @EnvironmentObject var m: AppModel
     @Environment(\.colorScheme) var scheme
+    @Environment(\.isEnabled) var enabled
+    @State private var open = false
+    static let listLimit = 3
 
     var body: some View {
         let p = Palette(scheme)
-        Menu {
-            ForEach(m.visibleItems) { it in
-                Button {
-                    m.select(it.id)
-                } label: {
-                    Text(it.name + "  ·  " + it.auth.label)
+        let items = m.visibleItems
+        if items.count > 1 {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("KAM SA PRIPOJIŤ")
+                    .font(.system(size: 12, weight: .semibold)).tracking(0.3)
+                    .foregroundStyle(p.muted)
+                if items.count <= ProfileMenu.listLimit {
+                    VStack(spacing: 6) {
+                        ForEach(items) { it in card(it, p) }
+                    }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityLabel("Pripojenie")
+                } else {
+                    popupField(items, p)
                 }
             }
-        } label: {
+        }
+    }
+
+    func subtitle(_ it: VpnProfile) -> String { it.auth.label + " · " + it.server }
+
+    func card(_ it: VpnProfile, _ p: Palette) -> some View {
+        let sel = it.id == m.selected?.id
+        return Button { m.select(it.id) } label: {
             HStack(spacing: 12) {
-                Image(systemName: "globe").font(.system(size: 16)).foregroundStyle(p.muted).frame(width: 22)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Pripojenie (profil)").font(.system(size: 12)).foregroundStyle(p.muted)
-                    Text(m.selected?.name ?? "—").font(.system(size: 16, weight: .medium)).foregroundStyle(p.text)
+                ZStack {
+                    if sel {
+                        Circle().fill(p.accent)
+                        Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).foregroundStyle(p.onAccent)
+                    } else {
+                        Circle().stroke(p.fieldBorder, lineWidth: 1.5)
+                    }
                 }
-                Spacer()
-                Image(systemName: "chevron.down").foregroundStyle(p.muted)
+                .frame(width: 20, height: 20)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(it.name).font(.system(size: 15, weight: sel ? .semibold : .medium)).foregroundStyle(p.text)
+                    Text(subtitle(it)).font(.system(size: 12)).foregroundStyle(p.muted)
+                        .lineLimit(1).truncationMode(.middle)
+                }
+                Spacer(minLength: 0)
             }
-            .padding(.horizontal, 14)
-            .frame(height: 58)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 8).fill(sel ? p.accent.opacity(scheme == .dark ? 0.18 : 0.09) : p.window))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(sel ? p.accent : p.fieldBorder, lineWidth: sel ? 2 : 1))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(sel ? [.isSelected] : [])
+        .opacity(enabled ? 1 : 0.6)
+    }
+
+    func popupField(_ items: [VpnProfile], _ p: Palette) -> some View {
+        Button { open.toggle() } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "globe").font(.system(size: 18)).foregroundStyle(p.accent).frame(width: 22)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(m.selected?.name ?? "—").font(.system(size: 16, weight: .semibold)).foregroundStyle(p.text)
+                    if let s = m.selected {
+                        Text(subtitle(s)).font(.system(size: 12)).foregroundStyle(p.muted).lineLimit(1).truncationMode(.middle)
+                    }
+                }
+                Spacer(minLength: 8)
+                HStack(spacing: 4) {
+                    Text("Zmeniť").font(.system(size: 13, weight: .semibold))
+                    Image(systemName: "chevron.down").font(.system(size: 10, weight: .bold))
+                }
+                .foregroundStyle(p.accent)
+                .padding(.horizontal, 10)
+                .frame(height: 28)
+                .background(RoundedRectangle(cornerRadius: 6).fill(p.accent.opacity(0.12)))
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
             .frame(maxWidth: .infinity)
-            .background(RoundedRectangle(cornerRadius: 8).fill(p.field))
+            .background(RoundedRectangle(cornerRadius: 8).fill(p.window))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(p.fieldBorder))
             .contentShape(Rectangle())
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
+        .buttonStyle(.plain)
+        .accessibilityLabel("Pripojenie: \(m.selected?.name ?? ""), zmeniť")
+        .popover(isPresented: $open, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(items) { it in
+                    let sel = it.id == m.selected?.id
+                    Button { m.select(it.id); open = false } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "checkmark").font(.system(size: 11, weight: .bold)).opacity(sel ? 1 : 0)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(it.name).font(.system(size: 13, weight: .semibold))
+                                Text(subtitle(it)).font(.system(size: 11)).foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 10).padding(.vertical, 5)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(6)
+            .frame(width: 340)
+        }
+        .opacity(enabled ? 1 : 0.6)
     }
 }
 
