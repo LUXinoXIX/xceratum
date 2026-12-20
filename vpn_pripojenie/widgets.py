@@ -106,7 +106,7 @@ class IconButton(QAbstractButton):
 # ------------------------------------------------------------------ hlavička
 
 class HeaderBar(QWidget):
-    HEIGHT = 88
+    HEIGHT = 72            # kompaktné okno (návrh 1.2, podľa Mac 0.4)
 
     def __init__(self, frameless: bool, parent=None):
         super().__init__(parent)
@@ -154,12 +154,12 @@ class HeaderBar(QWidget):
         if t.header_line_w:
             p.fillRect(0, self.height() - t.header_line_w, self.width(), t.header_line_w, QColor(t.header_line))
         white, sub = QColor(t.header_text), QColor(t.header_sub)
-        x = 20.0
-        icons.draw(p, "shield_lock", QRectF(x - 2, (self.height() - 44) / 2, 44, 44), white, 1.6)
-        x += 44 + 12
-        f_title = ui_font(15, QFont.Weight.Bold)
+        x = 16.0
+        icons.draw(p, "shield_lock", QRectF(x - 2, (self.height() - 36) / 2, 36, 36), white, 1.6)
+        x += 36 + 10
+        f_title = ui_font(14, QFont.Weight.Bold)
         f_small = ui_font(11)
-        f_prof = ui_font(14, DEMI)
+        f_prof = ui_font(13, DEMI)
         fm_t, fm_s, fm_p = QFontMetrics(f_title), QFontMetrics(f_small), QFontMetrics(f_prof)
         top = (self.height() - fm_t.height() - fm_s.height()) / 2
         p.setFont(f_title)
@@ -171,7 +171,7 @@ class HeaderBar(QWidget):
         p.drawText(QRectF(x, top + fm_t.height() - 1, 200, fm_s.height()),
                    Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self.subtitle)
         x += max(fm_t.horizontalAdvance(self.title), fm_s.horizontalAdvance(self.subtitle)) + 12
-        p.fillRect(QRectF(x, (self.height() - 40) / 2, 1, 40), QColor(255, 255, 255, 110 if t.is_dark else 140))
+        p.fillRect(QRectF(x, (self.height() - 34) / 2, 1, 34), QColor(255, 255, 255, 110 if t.is_dark else 140))
         x += 12
         right = self.btn_menu.x() - 8
         top = (self.height() - fm_s.height() - fm_p.height()) / 2
@@ -198,20 +198,21 @@ class FieldBox(QWidget):
         super().__init__(parent)
         self.icon_name = icon
         self.dropdown = dropdown
+        self.alert = ""            # "" | "error" | "warn" – červený / oranžový rámik (napr. certifikát)
         self._hover = False
         self._mono = mono
-        self.setFixedHeight(58)
+        self.setFixedHeight(48)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
 
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(14 + 20 + 12, 7, 8 if password else 14, 7)
+        lay.setContentsMargins(12 + 18 + 10, 4, 6 if password else 12, 4)
         lay.setSpacing(4)
         col = QVBoxLayout()
         col.setSpacing(1)
         col.setContentsMargins(0, 0, 0, 0)
         self.caption = QLabel(caption)
-        self.caption.setFont(ui_font(12))
+        self.caption.setFont(ui_font(11))
         self.caption.setProperty("muted", True)
         col.addWidget(self.caption)
         self.edit: Optional[QLineEdit] = None
@@ -219,7 +220,7 @@ class FieldBox(QWidget):
         self.eye: Optional[IconButton] = None
         if dropdown:
             self.value = QLabel("")
-            self.value.setFont(ui_font(16))
+            self.value.setFont(ui_font(15))
             self.value.setTextFormat(Qt.TextFormat.RichText)
             col.addWidget(self.value)
             self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -229,7 +230,7 @@ class FieldBox(QWidget):
             self.edit = QLineEdit()
             self.edit.setObjectName("FieldEdit")
             self.edit.setFrame(False)
-            self.edit.setFont(mono_font(18) if mono else ui_font(16))
+            self.edit.setFont(mono_font(16) if mono else ui_font(15))
             self.edit.setAccessibleName(caption)
             self.edit.installEventFilter(self)
             col.addWidget(self.edit)
@@ -257,6 +258,11 @@ class FieldBox(QWidget):
             html += f' <span style="color:{t.muted}; font-size:12px;">· {escape(extra)}</span>'
         self.value.setText(html)
         self.setAccessibleDescription(f"{main} {extra}")
+
+    def set_alert(self, kind: str):
+        if kind != self.alert:
+            self.alert = kind
+            self.update()
 
     def set_password_mode(self, on: bool):
         if self.edit:
@@ -311,17 +317,19 @@ class FieldBox(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         focused = self._focused()
-        bw = 2.0 if focused else 1.0
+        bw = 2.0 if (focused or self.alert) else 1.0
         r = QRectF(self.rect()).adjusted(bw / 2, bw / 2, -bw / 2, -bw / 2)
         border = t.field_focus if focused else (t.muted if self._hover and self.dropdown and self.isEnabled()
                                                 else t.field_border)
+        if self.alert:
+            border = t.err_icon if self.alert == "error" else t.warn_icon
         p.setPen(QPen(QColor(border), bw))
-        p.setBrush(QColor(t.field_bg))
+        p.setBrush(QColor(t.err_bg if self.alert == "error" else t.field_bg))
         p.drawRoundedRect(r, 8, 8)
         col = QColor(t.muted if self.isEnabled() else t.disabled_text)
-        icons.draw(p, self.icon_name, QRectF(14, (self.height() - 20) / 2, 20, 20), col, 1.8)
+        icons.draw(p, self.icon_name, QRectF(12, (self.height() - 18) / 2, 18, 18), col, 1.8)
         if self.dropdown:
-            icons.draw(p, "chevron", QRectF(self.width() - 14 - 18, (self.height() - 18) / 2, 18, 18), col, 2.0)
+            icons.draw(p, "chevron", QRectF(self.width() - 12 - 16, (self.height() - 16) / 2, 16, 16), col, 2.0)
         p.end()
 
 
@@ -439,13 +447,33 @@ class Notice(QWidget):
         self.original.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         lay.addWidget(self.label)
         lay.addWidget(self.original)
+        self.links_row = QHBoxLayout()
+        self.links_row.setContentsMargins(0, 2, 0, 0)
+        self.links_row.setSpacing(16)
+        lay.addLayout(self.links_row)
+        self.links: list = []
+        self.tag = ""              # kto hlásenie ukázal (napr. "cert"), aby ho vedel neskôr skryť
         self.hide()
 
-    def show_msg(self, kind: str, text: str, original: str = ""):
+    def show_msg(self, kind: str, text: str, original: str = "", links: Optional[list] = None, tag: str = ""):
+        """links = [(text, funkcia)] – odkazy pod hlásením (napr. Certifikáty… / Pripomenúť zajtra)."""
         self.kind = kind
+        self.tag = tag
         self.label.setText(text)
         self.original.setText(original)
         self.original.setVisible(bool(original))
+        for b in self.links:
+            self.links_row.removeWidget(b)
+            b.deleteLater()
+        self.links = []
+        for label, fn in links or []:
+            b = LinkButton(label)
+            b.setFont(ui_font(13, QFont.Weight.DemiBold))
+            b.clicked.connect(fn)
+            self.links_row.addWidget(b)
+            self.links.append(b)
+        if self.links:
+            self.links_row.addStretch(1)
         self.setAccessibleName(text)
         self._colors()
         self.show()
@@ -628,7 +656,7 @@ class FlatButton(QPushButton):
         self._busy = False
         self._hover = False
         self.spin = Spinner(self)
-        self.setFixedHeight(48)
+        self.setFixedHeight(44)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
@@ -668,7 +696,7 @@ class FlatButton(QPushButton):
             p.setPen(QPen(QColor(t.accent_text if self.primary else t.accent), 1.5))
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawRoundedRect(r.adjusted(3, 3, -3, -3), 6, 6)
-        f = ui_font(16, DEMI)
+        f = ui_font(15, DEMI)
         fm = QFontMetrics(f)
         tw = fm.horizontalAdvance(self.text())
         iw = 28 if (self._busy or self.lead_icon) else 0
@@ -702,7 +730,7 @@ class CheckCircle(QWidget):
         super().__init__(parent)
         self.reconnecting = False
         self.spin = Spinner(self, 20)
-        self.setFixedSize(76, 76)
+        self.setFixedSize(60, 60)
 
     def set_reconnecting(self, on: bool):
         self.reconnecting = on
@@ -729,11 +757,13 @@ class CheckCircle(QWidget):
 # ------------------------------------------------------------------ tabuľka údajov
 
 class DetailsTable(QWidget):
-    ROW_H = 40
+    ROW_H = 34
 
     def __init__(self, labels: list, parent=None):
         super().__init__(parent)
         self.rows = [[l, "–"] for l in labels]
+        self.base = len(self.rows)
+        self.alert_row = -1        # riadok zvýraznený červenou (napr. certifikát blízko konca)
         self.setFixedHeight(self.ROW_H * len(self.rows))
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
@@ -743,6 +773,13 @@ class DetailsTable(QWidget):
             self.setAccessibleDescription("; ".join(f"{a}: {b}" for a, b in self.rows))
             self.update()
 
+    def set_extra(self, label: str, value: str, alert: bool = False):
+        """Doplnkový riadok pod pevnými (napr. Certifikát); label "" ho skryje."""
+        self.rows = self.rows[:self.base] + ([[label, value]] if label else [])
+        self.alert_row = self.base if (label and alert) else -1
+        self.setFixedHeight(self.ROW_H * len(self.rows))
+        self.update()
+
     def paintEvent(self, e):
         t = T()
         p = QPainter(self)
@@ -750,6 +787,10 @@ class DetailsTable(QWidget):
         p.setPen(QPen(QColor(t.field_border), 1))
         p.setBrush(QColor(t.field_bg))
         p.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 8, 8)
+        if 0 <= self.alert_row < len(self.rows):
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(t.err_bg))
+            p.drawRect(QRectF(1, self.alert_row * self.ROW_H + 1, self.width() - 2, self.ROW_H - 2))
         f, fv = ui_font(14), ui_font(14, DEMI)
         fmv = QFontMetrics(fv)
         for i, (label, value) in enumerate(self.rows):
@@ -759,8 +800,8 @@ class DetailsTable(QWidget):
                 p.drawLine(1, y, self.width() - 2, y)
             p.setPen(QColor(t.muted))
             p.setFont(f)
-            p.drawText(QRectF(14, y, 140, self.ROW_H), Qt.AlignmentFlag.AlignVCenter, label)
-            p.setPen(QColor(t.text))
+            p.drawText(QRectF(12, y, 130, self.ROW_H), Qt.AlignmentFlag.AlignVCenter, label)
+            p.setPen(QColor(t.err_text if i == self.alert_row else t.text))
             p.setFont(fv)
             w = self.width() - 150 - 14
             p.drawText(QRectF(150, y, w, self.ROW_H), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,

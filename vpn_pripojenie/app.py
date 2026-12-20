@@ -3,6 +3,7 @@
   vpn-pripojenie                  otvorí okno (ak už beží, prenesie ho dopredu)
   vpn-pripojenie --skryte         štart po prihlásení: len ikona v lište (ak lišta nie je, otvorí okno)
   vpn-pripojenie --nastavenia     otvorí Profily a certifikáty
+  vpn-pripojenie --kontrola       otvorí Kontrolu inštalácie
   vpn-pripojenie --verzia
 """
 from __future__ import annotations
@@ -37,24 +38,40 @@ def main(argv=None) -> int:
     from . import icons
     app.setWindowIcon(icons.app_icon(0, dot=False))
 
-    command = "settings" if ("nastavenia" in args or "settings" in args) else "show"
+    command = "check" if "kontrola" in args else "settings" if ("nastavenia" in args or "settings" in args) else \
+        ("quiet" if ("skryte" in args or "hidden" in args or "lista" in args) else "show")
     server = _single_instance(command)
     if server is False:
         return 0          # už beží – správu dostala bežiaca inštancia
 
+    hidden = "skryte" in args or "hidden" in args or "lista" in args
+    if hidden:                                  # autoštart po prihlásení – podľa nastavenia správcu
+        from .config import AdminConfig
+        start = AdminConfig.load().po_prihlaseni
+        if start == "Nespustat":
+            return 0
+        hidden = start == "Lista"
+
     from .main_window import MainWindow
-    win = MainWindow(start_hidden=("skryte" in args or "hidden" in args))
+    win = MainWindow(start_hidden=hidden)
     if server is not None:
         def on_message(msg: str):
             if msg == "settings":
                 win.show_from_tray()
                 win.open_manager(0)
+            elif msg == "quiet":
+                pass                            # druhé spustenie z autoštartu – bežiaca kópia ostáva v lište
+            elif msg == "check":
+                win.open_check()
             else:
                 win.show_from_tray()
         server.message.connect(on_message)
     if command == "settings":
         from PyQt6.QtCore import QTimer
         QTimer.singleShot(300, lambda: win.open_manager(0))
+    if "kontrola" in args:
+        from PyQt6.QtCore import QTimer
+        QTimer.singleShot(300, win.open_check)
     return app.exec()
 
 

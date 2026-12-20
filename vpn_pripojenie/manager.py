@@ -11,9 +11,11 @@ from html import escape
 from pathlib import Path
 
 from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout,
                              QGroupBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMessageBox,
-                             QPushButton, QSpinBox, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
+                             QPushButton, QRadioButton, QSpinBox, QTableWidget, QTableWidgetItem, QTabWidget,
+                             QVBoxLayout, QWidget)
 
 from . import certs, system
 from . import config as C
@@ -74,10 +76,14 @@ class ManagerWindow(QDialog):
         self.p_profiles = ProfilesTab(self)
         self.p_certs = CertsTab(self)
         self.p_conn = ConnectionsTab(self)
+        self.p_watch = CertWatchTab(self)
+        self.p_general = GeneralTab(self)
         self.p_diag = DiagTab(self)
         self.tabs.addTab(self.p_profiles, "Profily")
         self.tabs.addTab(self.p_certs, "Certifikáty")
         self.tabs.addTab(self.p_conn, "Pripojenia (správca)")
+        self.tabs.addTab(self.p_watch, "Sledovanie certifikátov")
+        self.tabs.addTab(self.p_general, "Všeobecné")
         self.tabs.addTab(self.p_diag, "Diagnostika")
         self.tabs.currentChanged.connect(self._tab_changed)
         lay.addWidget(self.tabs, 1)
@@ -125,7 +131,23 @@ class ManagerWindow(QDialog):
 
     @property
     def warn_days(self) -> int:
-        return self.main.cfg.DniUpozorneniaCertifikat
+        return self.main.cfg.CertDni
+
+    def save_config(self, change, after=None):
+        """Uloží nastavenia správcu pre všetkých: načíta aktuálny súbor, zmení len časť danej karty
+        (change(cfg)), zapíše cez pomocný skript. Karty si tak navzájom neprepisujú nastavenia."""
+        cfg = C.AdminConfig.load()
+        change(cfg)
+        fd, tmp = tempfile.mkstemp(prefix="vpn-pripojenie-", suffix=".json")
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(cfg.to_json())
+
+        def done(ok):
+            Path(tmp).unlink(missing_ok=True)
+            if after:
+                after(ok)
+
+        self.admin(["save-config", tmp], done, "config")
 
     def admin(self, args: list, after=None, what: str = ""):
         """Spustí pomocný skript cez pkexec na pozadí (okno polkit sa zobrazí samo)."""
@@ -568,19 +590,12 @@ class ConnectionsTab(QWidget):
         self.k_drop = QCheckBox("Pri prerušení spojenia otvoriť okno na prihlásenie")
         self.k_banner = QCheckBox("Správu servera (banner) potvrdiť automaticky")
         self.k_keyring = QCheckBox("Povoliť ukladanie hesla v kľúčenke systému (GNOME Keyring / KWallet)")
-        self.s_warn = QSpinBox()
-        self.s_warn.setRange(0, 365)
-        self.s_warn.setSuffix(" dní")
-        self.s_warn.setSpecialValueText("neupozorňovať")
-        self.s_warn.setToolTip("Koľko dní pred vypršaním osobného certifikátu alebo CA upozorniť používateľa "
-                               "(predvolene 30).")
         self.e_cli = QLineEdit()
         self.e_cli.setPlaceholderText("automaticky (/opt/cisco/secureclient/bin/vpn)")
         form.addRow("Nadpis aplikácie", self.e_title)
         form.addRow("Predvolený vzhľad", self.c_theme)
         form.addRow("Po pripojení skryť okno", self.c_hide)
         form.addRow("Limit pripájania", self.s_timeout)
-        form.addRow("Upozorniť na vypršanie certifikátu", self.s_warn)
         form.addRow("Cesta k Cisco CLI", self.e_cli)
         form.addRow("", self.k_drop)
         form.addRow("", self.k_banner)
@@ -613,7 +628,6 @@ class ConnectionsTab(QWidget):
         self.c_hide.setCurrentIndex(self.HIDE_VALUES.index(cfg.SkrytPoSekundach)
                                     if cfg.SkrytPoSekundach in self.HIDE_VALUES else 1)
         self.s_timeout.setValue(cfg.ConnectTimeoutSeconds)
-        self.s_warn.setValue(cfg.DniUpozorneniaCertifikat)
         self.e_cli.setText(cfg.VpnCliPath)
         self.k_drop.setChecked(cfg.PriOdpojeniOtvoritOkno)
         self.k_banner.setChecked(cfg.AutoPrijatBanner)
@@ -738,16 +752,6 @@ class ConnectionsTab(QWidget):
         if cli and not re.fullmatch(r"/opt/cisco/[A-Za-z0-9._/-]+/vpn", cli):
             QMessageBox.warning(self, "Pripojenia", "Cesta k Cisco CLI musí byť v tvare /opt/cisco/…/vpn.")
             return
-        cfg = self.cfg
-        cfg.NazovAplikacie = self.e_title.text().strip() or "VPN Pripojenie"
-        cfg.Vzhlad = self.THEME_VALUES[self.c_theme.currentIndex()]
-        cfg.SkrytPoSekundach = self.HIDE_VALUES[self.c_hide.currentIndex()]
-        cfg.ConnectTimeoutSeconds = self.s_timeout.value()
-        cfg.DniUpozorneniaCertifikat = self.s_warn.value()
-        cfg.VpnCliPath = cli
-        cfg.PriOdpojeniOtvoritOkno = self.k_drop.isChecked()
-        cfg.AutoPrijatBanner = self.k_banner.isChecked()
-        cfg.PovolitKlucenku = self.k_keyring.isChecked()
         seen_default = False
         items = []
         for r in rows:
@@ -757,18 +761,296 @@ class ConnectionsTab(QWidget):
             seen_default = seen_default or default
             items.append(ItemSettings(Cisco=r["host"], Nazov=r["name"], Auth=r["auth"].value, Meno=r["user"],
                                       Skryt=r["hidden"], Predvolene=default))
-        cfg.Polozky = items
-        fd, tmp = tempfile.mkstemp(prefix="vpn-pripojenie-", suffix=".json")
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(cfg.to_json())
+
+        def change(cfg):
+            cfg.NazovAplikacie = self.e_title.text().strip() or "VPN Pripojenie"
+            cfg.Vzhlad = self.THEME_VALUES[self.c_theme.currentIndex()]
+            cfg.SkrytPoSekundach = self.HIDE_VALUES[self.c_hide.currentIndex()]
+            cfg.ConnectTimeoutSeconds = self.s_timeout.value()
+            cfg.VpnCliPath = cli
+            cfg.PriOdpojeniOtvoritOkno = self.k_drop.isChecked()
+            cfg.AutoPrijatBanner = self.k_banner.isChecked()
+            cfg.PovolitKlucenku = self.k_keyring.isChecked()
+            cfg.Polozky = items
 
         def after(ok):
-            Path(tmp).unlink(missing_ok=True)
             if ok:
                 self._loaded = False
                 self.refresh()
 
-        self.win.admin(["save-config", tmp], after, "config")
+        self.win.save_config(change, after)
+
+
+# ================================================================== Sledovanie certifikátov (správca)
+
+class CertWatchTab(QWidget):
+    """Koľko dní vopred upozorniť, koho požiadať o nový certifikát a ktorých vydavateľov sledovať."""
+    DAYS = [0, 7, 14, 30, 45, 60, 90]
+
+    def __init__(self, win: ManagerWindow):
+        super().__init__()
+        self.win = win
+        self.found: list = []          # [{"Konto", "Komu", "Vydavatel", "Do"}] – certifikáty na tomto PC
+        self.all_accounts = False
+        lay = QVBoxLayout(self)
+        lay.addWidget(muted_label(
+            "Platí pre všetkých používateľov počítača. Upozorňuje sa len na osobný certifikát a len ak niektoré "
+            "pripojenie používa prihlásenie certifikátom; pri viacerých rozhoduje najneskorší dátum."))
+        form = QFormLayout()
+        self.c_days = QComboBox()
+        for d in self.DAYS:
+            self.c_days.addItem("neupozorňovať" if d == 0 else f"{d} dní vopred" + (" (predvolené)" if d == 30 else ""),
+                                d)
+        self.e_contact = QLineEdit()
+        self.e_contact.setPlaceholderText("IT oddelenie")
+        form.addRow("Upozorniť na koniec platnosti", self.c_days)
+        form.addRow("Koho požiadať o nový certifikát", self.e_contact)
+        lay.addLayout(form)
+        lay.addWidget(QLabel("<b>Sledovaní vydavatelia</b>"))
+        self.table = make_table(["Sledovať", "Vydavateľ (názov obsahuje)",
+                                 "Našlo sa na tomto PC (všetci používatelia)"])
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.DoubleClicked)
+        self.table.setColumnWidth(0, 80)
+        self.table.setColumnWidth(1, 220)
+        lay.addWidget(self.table, 1)
+        row = QHBoxLayout()
+        for text, fn in (("Pridať vydavateľa…", self.add), ("Vybrať z certifikátov na PC…", self.pick),
+                         ("Odstrániť", self.remove), ("Načítať všetky účty  🔒", self.load_all)):
+            b = QPushButton(text)
+            b.clicked.connect(fn)
+            row.addWidget(b)
+        row.addStretch(1)
+        lay.addLayout(row)
+        self.note = muted_label("Prázdny zoznam = sledujú sa všetky osobné certifikáty na prihlásenie. "
+                                "Certifikáty ostatných účtov prečíta pomocný skript (heslo správcu) – len meno, "
+                                "vydavateľa a platnosť, nikdy kľúče.")
+        lay.addWidget(self.note)
+        bottom = QHBoxLayout()
+        bottom.addStretch(1)
+        save = primary(QPushButton("Uložiť pre všetkých  🔒"))
+        save.clicked.connect(self.save)
+        bottom.addWidget(save)
+        lay.addLayout(bottom)
+        self._loaded = False
+
+    def refresh(self):
+        if self._loaded:
+            return
+        self._loaded = True
+        cfg = C.AdminConfig.load()
+        if cfg.CertDni not in self.DAYS:
+            self.c_days.addItem(f"{cfg.CertDni} dní vopred", cfg.CertDni)
+        self.c_days.setCurrentIndex(max(0, self.c_days.findData(cfg.CertDni)))
+        self.e_contact.setText(cfg.CertKontakt)
+        if not self.all_accounts:
+            self.found = own_certificates()
+        self.table.setRowCount(0)
+        for v in cfg.CertVydavatelia:
+            self._add_row(v["Text"], v["Sledovat"])
+
+    def _found_text(self, issuer_text: str) -> str:
+        hits = [f for f in self.found if issuer_text.lower() in f["Vydavatel"].lower()]
+        if not hits:
+            return "nenašlo sa" + ("" if self.all_accounts else " (len tento účet – Načítať všetky účty)")
+        return "\n".join(f"{h['Komu']} · do {h['Do']} · účet {h['Konto']}" for h in hits)
+
+    def _add_row(self, text: str, on: bool = True):
+        r = self.table.rowCount()
+        self.table.insertRow(r)
+        chk = QTableWidgetItem()
+        chk.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+        chk.setCheckState(Qt.CheckState.Checked if on else Qt.CheckState.Unchecked)
+        self.table.setItem(r, 0, chk)
+        self.table.setItem(r, 1, QTableWidgetItem(text))
+        found = QTableWidgetItem(self._found_text(text))
+        found.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+        self.table.setItem(r, 2, found)
+
+    def rows(self) -> list:
+        out = []
+        for r in range(self.table.rowCount()):
+            t = (self.table.item(r, 1).text() if self.table.item(r, 1) else "").strip()
+            if t:
+                out.append({"Text": t, "Sledovat": self.table.item(r, 0).checkState() == Qt.CheckState.Checked})
+        return out
+
+    def add(self):
+        text, ok = QInputDialog.getText(self, "Vydavateľ", "Text, ktorý má názov vydavateľa obsahovať:")
+        if ok and text.strip():
+            self._add_row(text.strip())
+
+    def pick(self):
+        issuers = sorted({f["VydavatelCN"] for f in self.found if f.get("VydavatelCN")})
+        if not issuers:
+            QMessageBox.information(self, "Vydavateľ", "Na tomto počítači sa nenašiel žiadny osobný certifikát.")
+            return
+        text, ok = QInputDialog.getItem(self, "Vydavateľ", "Vydavatelia certifikátov na tomto PC:", issuers, 0, False)
+        if ok and text:
+            self._add_row(text)
+
+    def remove(self):
+        r = self.table.currentRow()
+        if r >= 0:
+            self.table.removeRow(r)
+
+    def load_all(self):
+        def done(res):
+            if isinstance(res, Exception):
+                ok, out = False, str(res)
+            else:
+                ok, out = res
+            if not ok:
+                self.win.say(out, False)
+                return
+            try:
+                self.found = parse_found(out)
+            except ValueError:
+                self.win.say("Pomocný skript vrátil neočakávaný výstup.", False)
+                return
+            self.all_accounts = True
+            for r in range(self.table.rowCount()):
+                t = self.table.item(r, 1).text() if self.table.item(r, 1) else ""
+                self.table.item(r, 2).setText(self._found_text(t))
+            self.win.say(f"Načítané certifikáty všetkých účtov: {len(self.found)}.")
+
+        self.win.say("Čakám na overenie správcu…")
+        run_task(self, lambda: system.run_helper("list-certs"), done)
+
+    def save(self):
+        days = self.c_days.currentData()
+        contact = self.e_contact.text().strip()
+        rows = self.rows()
+
+        def change(cfg):
+            cfg.CertDni = int(days if days is not None else 30)
+            cfg.CertKontakt = contact
+            cfg.CertVydavatelia = rows
+
+        self.win.save_config(change)
+
+
+# ================================================================== Všeobecné (správca)
+
+class GeneralTab(QWidget):
+    """Štart po prihlásení, BypassDownloader, pôvodné okno Cisca a kontrola inštalácie."""
+    START = [("Lista", "spustiť v lište, bez okna (odporúčané)"), ("Okno", "otvoriť okno"), ("Nespustat", "nespúšťať")]
+
+    def __init__(self, win: ManagerWindow):
+        super().__init__()
+        self.win = win
+        lay = QVBoxLayout(self)
+        g1 = QGroupBox("Po prihlásení do počítača")
+        l1 = QVBoxLayout(g1)
+        self.r_start = []
+        for val, text in self.START:
+            rb = QRadioButton(text)
+            rb.setProperty("value", val)
+            l1.addWidget(rb)
+            self.r_start.append(rb)
+        l1.addWidget(muted_label("× aj minimalizovanie okno vždy len skryjú do lišty; spustenie z ponuky aplikácií "
+                                 "otvorí okno bežiacej kópie."))
+        lay.addWidget(g1)
+        g2 = QGroupBox("Cisco")
+        l2 = QVBoxLayout(g2)
+        self.k_bypass = QCheckBox("BypassDownloader – nesťahovať aktualizácie a profily zo servera")
+        self.lbl_bypass = muted_label("")
+        l2.addWidget(self.k_bypass)
+        l2.addWidget(self.lbl_bypass)
+        lay.addWidget(g2)
+        g3 = QGroupBox("Na tomto počítači")
+        l3 = QHBoxLayout(g3)
+        self.lbl_mode = QLabel()
+        self.lbl_mode.setWordWrap(True)
+        l3.addWidget(self.lbl_mode, 1)
+        self.b_mode = QPushButton()
+        self.b_mode.clicked.connect(lambda: (self.win.p_diag.switch_mode(), self._mode_ui()))
+        b_check = QPushButton("Kontrola inštalácie…")
+        b_check.clicked.connect(self.win.main.open_check)
+        l3.addWidget(self.b_mode)
+        l3.addWidget(b_check)
+        lay.addWidget(g3)
+        lay.addStretch(1)
+        bottom = QHBoxLayout()
+        bottom.addWidget(muted_label(f"Ukladá sa pre všetkých do {C.admin_config_path()}."), 1)
+        save = primary(QPushButton("Uložiť pre všetkých  🔒"))
+        save.clicked.connect(self.save)
+        bottom.addWidget(save)
+        lay.addLayout(bottom)
+
+    def refresh(self):
+        cfg = C.AdminConfig.load()
+        for rb in self.r_start:
+            rb.setChecked(rb.property("value") == cfg.po_prihlaseni)
+        self.k_bypass.setChecked(cfg.BypassDownloader)
+        st = system.bypass_state()
+        self.lbl_bypass.setText(f"V súbore teraz: {system.bypass_label(st)} ({system.local_policy_path()})"
+                                + ("" if st is cfg.BypassDownloader else " – po uložení sa nastaví a ponúkne sa "
+                                   "reštart služby Cisca."))
+        self._mode_ui()
+
+    def _mode_ui(self):
+        if system.mode() == "cisco":
+            self.lbl_mode.setText("Po prihlásení sa spúšťa <b>pôvodné okno Cisca</b>.")
+            self.b_mode.setText("Používať VPN Pripojenie")
+        else:
+            self.lbl_mode.setText("Po prihlásení sa spúšťa <b>VPN Pripojenie</b>, okno Cisca je odstavené.")
+            self.b_mode.setText("Vrátiť pôvodné Cisco…")
+
+    def save(self):
+        start = next((rb.property("value") for rb in self.r_start if rb.isChecked()), "Lista")
+        bypass = self.k_bypass.isChecked()
+
+        def change(cfg):
+            cfg.PoPrihlaseni = start
+            cfg.BypassDownloader = bypass
+
+        def after(ok):
+            if not ok or system.bypass_state() is bypass:
+                self.refresh()
+                return
+            restart = QMessageBox.question(
+                self, "BypassDownloader", "Zmena sa prejaví po reštarte služby Cisca. Reštart preruší VPN, ak je "
+                "pripojená. Reštartovať teraz?") == QMessageBox.StandardButton.Yes
+            args = ["bypassdownloader", "on" if bypass else "off"] + (["--restart"] if restart else [])
+            self.win.admin(args, lambda _ok: self.refresh(), "config")
+
+        self.win.save_config(change, after)
+
+
+def own_certificates() -> list:
+    """Osobné certifikáty aktuálneho účtu v tvare, aký vracia pomocný skript (list-certs)."""
+    import getpass
+    out = []
+    for c in certs.list_client():
+        if c.error:
+            continue
+        out.append({"Konto": getpass.getuser(), "Komu": c.cn, "Vydavatel": c.issuer, "VydavatelCN": c.issuer_cn,
+                    "Do": c.valid_to})
+    return out
+
+
+def parse_found(text: str) -> list:
+    """Výstup pomocného skriptu list-certs (JSON) → zoznam certifikátov všetkých účtov."""
+    import json
+    start = text.find("[")
+    data = json.loads(text[start:] if start >= 0 else text)
+    if not isinstance(data, list):
+        raise ValueError("zlý tvar")
+    out = []
+    for d in data:
+        if not isinstance(d, dict):
+            continue
+        tmp = certs.CertInfo(Path(str(d.get("subor", "x"))), subject=str(d.get("komu", "")),
+                             issuer=str(d.get("vydavatel", "")))
+        do = str(d.get("do", ""))
+        try:
+            dt = datetime.strptime(" ".join(do.split()), "%b %d %H:%M:%S %Y %Z")
+            do = dt.strftime("%d. %m. %Y")
+        except ValueError:
+            pass
+        out.append({"Konto": str(d.get("konto", "?")), "Komu": tmp.cn, "Vydavatel": tmp.issuer,
+                    "VydavatelCN": tmp.issuer_cn, "Do": do})
+    return out
 
 
 # ================================================================== Diagnostika
@@ -924,3 +1206,132 @@ class DiagTab(QWidget):
             self.win.say(f"Diagnostika uložená: {fn}")
         except OSError as e:
             self.win.say(str(e), False)
+
+
+# ================================================================== Kontrola inštalácie (okno)
+
+class CheckWindow(QDialog):
+    """Okno „Kontrola inštalácie“ – 10 riadkov, Opraviť všetko (polkit), protokol."""
+    COLORS = {"ok": ("#0E7A0D", "✓"), "warn": ("#9A5B00", "!"), "error": ("#B10E1C", "✕"), "info": ("#1F4A86", "i")}
+
+    def __init__(self, main):
+        super().__init__(main)
+        self.main = main
+        self.report = None
+        self.setWindowTitle("VPN Pripojenie – kontrola inštalácie")
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.resize(920, 720)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(20, 16, 20, 14)
+        head = QLabel("<b style='font-size:16px'>Kontrola inštalácie</b><br>"
+                      "<span>po inštalácii balíka, z nastavení správcu aj z ponuky ≡ · opravy cez heslo správcu</span>")
+        lay.addWidget(head)
+        self.summary = QLabel("Kontrolujem…")
+        self.summary.setWordWrap(True)
+        self.summary.setMinimumHeight(48)
+        lay.addWidget(self.summary)
+        self.table = make_table(["", "Čo", "Zistenie", "Stav"])
+        self.table.setColumnWidth(0, 44)
+        self.table.setColumnWidth(1, 220)
+        self.table.setColumnWidth(2, 440)
+        self.table.verticalHeader().setDefaultSectionSize(44)
+        self.table.cellDoubleClicked.connect(self._open_row)
+        lay.addWidget(self.table, 1)
+        row = QHBoxLayout()
+        self.lbl_log = muted_label("")
+        row.addWidget(self.lbl_log, 1)
+        b_save = QPushButton("Uložiť protokol")
+        b_save.clicked.connect(self.save_log)
+        b_close = QPushButton("Zavrieť")
+        b_close.clicked.connect(self.close)
+        self.b_fix = primary(QPushButton("Opraviť všetko  🔒"))
+        self.b_fix.clicked.connect(self.fix_all)
+        for b in (b_save, b_close, self.b_fix):
+            row.addWidget(b)
+        lay.addLayout(row)
+
+    def run(self):
+        main = self.main
+        from PyQt6.QtWidgets import QSystemTrayIcon
+        tray = QSystemTrayIcon.isSystemTrayAvailable()
+        from . import kontrola
+        self.summary.setText("Kontrolujem…")
+        self.b_fix.setEnabled(False)
+        run_task(self, lambda: kontrola.full(main.cli, C.AdminConfig.load(), tray, main._cert_needed()), self._show)
+
+    def _show(self, rep):
+        from . import kontrola
+        if isinstance(rep, Exception):
+            self.summary.setText(f"Kontrola zlyhala: {rep}")
+            return
+        self.report = rep
+        try:
+            path = kontrola.save_log(rep)
+            self.lbl_log.setText(f"Protokol: {path}")
+        except OSError:
+            pass
+        bad = rep.errors or rep.warnings
+        color = "#9A5B00" if bad else "#0E7A0D"
+        self.summary.setText(f"<span style='color:{color}; font-size:15px; font-weight:700'>{escape(rep.summary())}</span>"
+                             + ("<br>Opraviť všetko opraví, čo sa dá; pred reštartom služby Cisca sa ešte spýta."
+                                if rep.fixable else ""))
+        self.table.setRowCount(0)
+        for r in rep.rows:
+            i = self.table.rowCount()
+            self.table.insertRow(i)
+            col, sym = self.COLORS[r.status]
+            it = cell(sym, r.key)
+            it.setForeground(QColor(col))
+            self.table.setItem(i, 0, it)
+            self.table.setItem(i, 1, cell(r.title))
+            self.table.setItem(i, 2, cell(r.finding))
+            st = cell(r.fix_label if (r.status in ("warn", "error") and r.fix_label) else kontrola.STATUS_TEXT[r.status])
+            st.setForeground(QColor(col))
+            self.table.setItem(i, 3, st)
+        self.b_fix.setEnabled(bool(rep.fixable))
+
+    def _open_row(self, r, _c):
+        it = self.table.item(r, 0)
+        key = it.data(Qt.ItemDataRole.UserRole) if it else None
+        row = next((x for x in (self.report.rows if self.report else []) if x.key == key), None)
+        if row and row.fix in ("settings", "profiles"):
+            self.main.open_manager(2 if row.fix == "settings" else 0)
+
+    def fix_all(self):
+        rep = self.report
+        if not rep:
+            return
+        fixes = {r.fix for r in rep.fixable}
+        if "cisco_gui" in fixes:
+            system.disable_cisco_gui()
+        cmd = None
+        if "bypass" in fixes or "agent" in fixes:
+            if self.main.connected and QMessageBox.question(
+                    self, "Kontrola inštalácie", "Oprava reštartuje službu Cisca a preruší VPN. Pokračovať?") \
+                    != QMessageBox.StandardButton.Yes:
+                self.run()
+                return
+            cmd = ["bypassdownloader", "auto", "--restart"] if "bypass" in fixes else ["restart-agent"]
+        if not cmd:
+            self.run()
+            return
+        self.summary.setText("Čakám na overenie správcu…")
+
+        def done(res):
+            ok, msg = (False, str(res)) if isinstance(res, Exception) else res
+            if ok and "bypass" in fixes and "agent" in fixes and "reštartovaná" not in msg:
+                system.run_helper("restart-agent")
+            self.run()
+
+        run_task(self, lambda: system.run_helper(*cmd), done)
+
+    def save_log(self):
+        if not self.report:
+            return
+        default = str(Path.home() / f"vpn-kontrola-{datetime.now():%Y%m%d-%H%M}.txt")
+        fn, _ = QFileDialog.getSaveFileName(self, "Uložiť protokol", default, "Text (*.txt)")
+        if fn:
+            try:
+                Path(fn).write_text(self.report.as_text(), encoding="utf-8")
+            except OSError as e:
+                QMessageBox.warning(self, "Protokol", str(e))

@@ -14,6 +14,10 @@ if [ "$1" = "configure" ]; then
             echo "  sudo dpkg-reconfigure vpn-pripojenie" >&2
         fi
     fi
+    # BypassDownloader v lokálnej politike Cisca (podľa nastavení správcu, predvolene zapnutý);
+    # služba Cisca sa reštartuje len pri skutočnej zmene. Pri odinštalovaní sa nevracia.
+    /usr/libexec/vpn-pripojenie/vpn-pripojenie-helper bypassdownloader auto --restart || true
+    echo "VPN Pripojenie: kontrolu inštalácie spustíte cez  vpn-pripojenie --kontrola  (alebo ≡ → Profily a nastavenia → Všeobecné)."
     if command -v update-desktop-database >/dev/null 2>&1; then update-desktop-database -q /usr/share/applications || true; fi
     if command -v gtk-update-icon-cache >/dev/null 2>&1; then gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true; fi
 fi

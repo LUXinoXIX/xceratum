@@ -8,6 +8,10 @@ Dovolí len tieto operácie:
   remove-ca       <názov.pem>                         odstráni CA pre všetkých
   restart-agent                                       reštartuje službu Cisca vpnagentd
   save-config     <súbor.json>                        uloží nastavenia správcu (/etc/vpn-pripojenie/config.json)
+  bypassdownloader on|off|auto [--restart]            BypassDownloader v lokálnej politike Cisca (auto = podľa
+                                                      nastavení správcu, predvolene on); reštart len pri zmene
+  list-certs                                          osobné certifikáty všetkých účtov – len meno, vydavateľ,
+                                                      platnosť (JSON), nikdy kľúče
 
 Zdrojové súbory číta s právami používateľa, ktorý akciu vyvolal (PKEXEC_UID) – nedá sa ním teda
 skopírovať súbor, ku ktorému používateľ sám nemá prístup. Na Fedore (SELinux) po zápise spustí restorecon.
@@ -23,9 +27,13 @@ import tempfile
 import time
 import xml.etree.ElementTree as ET
 
+VERZIA = "1.2.0"                     # musí sedieť s vpn_pripojenie.__version__ (kontrola inštalácie)
 PROFILE_DIRS = ("/opt/cisco/secureclient/vpn/profile", "/opt/cisco/anyconnect/profile")
 CA_DIR = "/opt/.cisco/certificates/ca"
 CONFIG_DIR = "/etc/vpn-pripojenie"
+POLICY_FILES = ("/opt/cisco/secureclient/AnyConnectLocalPolicy.xml", "/opt/cisco/anyconnect/AnyConnectLocalPolicy.xml")
+BACKUP_DIR = "/var/lib/vpn-pripojenie/backup"
+POLICY_NS = "http://schemas.xmlsoap.org/encoding/"
 MAX_BYTES = 1024 * 1024
 LOG = "/var/log/vpn-pripojenie-helper.log"
 
@@ -217,7 +225,8 @@ def save_config(src):
         die("Nastavenia nemajú správny tvar.")
     allowed = {"NazovAplikacie", "DefaultAuth", "Group", "VpnCliPath", "ConnectTimeoutSeconds", "Vzhlad",
                "SkrytPoSekundach", "PriOdpojeniOtvoritOkno", "AutoPrijatBanner", "PovolitKlucenku",
-               "PouzitPty", "DniUpozorneniaCertifikat", "Polozky"}
+               "PouzitPty", "DniUpozorneniaCertifikat", "Certifikaty", "PoPrihlaseni",
+               "BypassDownloader", "Polozky"}
     unknown = set(cfg) - allowed
     if unknown:
         die("Neznáme položky v nastaveniach: " + ", ".join(sorted(unknown)))
@@ -233,6 +242,135 @@ def save_config(src):
     print("Nastavenia sú uložené.")
 
 
+# ------------------------------------------------------------------ BypassDownloader
+
+def policy_path():
+    """Lokálna politika Cisca: existujúci súbor, inak podľa nainštalovanej verzie (Secure Client 5 / AnyConnect 4)."""
+    for f in POLICY_FILES:
+        if os.path.isfile(f):
+            return f
+    for f in POLICY_FILES:
+        if os.path.isdir(os.path.dirname(f)):
+            return f
+    return None
+
+
+MINIMAL_POLICY = ('<?xml version="1.0" encoding="UTF-8"?>\n'
+                  f'<AnyConnectLocalPolicy xmlns="{POLICY_NS}" '
+                  'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">\n'
+                  '<BypassDownloader>{v}</BypassDownloader>\n'
+                  '</AnyConnectLocalPolicy>\n')
+
+
+def set_bypass_text(text, on):
+    """Nastaví BypassDownloader v texte XML; ostatný obsah a medzery nechá. Vráti (nový text, zmena?)."""
+    v = "true" if on else "false"
+    if not text.strip():
+        return MINIMAL_POLICY.replace("{v}", v), True
+    root = ET.fromstring(text.encode("utf-8"))          # poškodený súbor → výnimka, nič sa nezapíše
+    if root.tag.rsplit("}", 1)[-1] != "AnyConnectLocalPolicy":
+        raise ValueError("koreň nie je AnyConnectLocalPolicy")
+    pat = re.compile(r"(<((?:[A-Za-z_][\w.-]*:)?)BypassDownloader\s*>)\s*(\w*)\s*(</\2BypassDownloader\s*>)")
+    m = pat.search(text)
+    if m:
+        if m.group(3).lower() == v:
+            return text, False
+        return text[:m.start()] + m.group(1) + v + m.group(4) + text[m.end():], True
+    end = re.search(r"</((?:[A-Za-z_][\w.-]*:)?)AnyConnectLocalPolicy\s*>", text)
+    if not end:
+        raise ValueError("chýba koniec AnyConnectLocalPolicy")
+    prefix = end.group(1)                    # element v rovnakom mennom priestore ako koreň
+    new = f"<{prefix}BypassDownloader>{v}</{prefix}BypassDownloader>\n"
+    return text[:end.start()] + new + text[end.start():], True
+
+
+def bypass_wanted():
+    try:
+        with open(os.path.join(CONFIG_DIR, "config.json"), encoding="utf-8") as f:
+            cfg = json.load(f)
+        v = cfg.get("BypassDownloader", True)
+        return v if isinstance(v, bool) else str(v).strip().lower() in ("1", "true", "ano", "áno", "yes")
+    except (OSError, ValueError, AttributeError):
+        return True
+
+
+def bypassdownloader(mode, *flags):
+    if mode not in ("on", "off", "auto") or any(f != "--restart" for f in flags):
+        die("Použitie: bypassdownloader on|off|auto [--restart]", 1)
+    on = bypass_wanted() if mode == "auto" else mode == "on"
+    path = policy_path()
+    if not path:
+        print("Cisco Secure Client nie je nainštalovaný – lokálna politika sa nemení.")
+        return
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            old = f.read()
+    except FileNotFoundError:
+        old = ""
+    try:
+        new, changed = set_bypass_text(old, on)
+    except (ET.ParseError, ValueError) as e:
+        die(f"Lokálna politika Cisca je poškodená, nemením ju: {path} ({e})")
+    if not changed:
+        print(f"BypassDownloader je už {'zapnutý' if on else 'vypnutý'}.")
+        return
+    if old:
+        os.makedirs(BACKUP_DIR, mode=0o700, exist_ok=True)
+        b = os.path.join(BACKUP_DIR, time.strftime("AnyConnectLocalPolicy_%Y%m%d-%H%M%S.xml"))
+        shutil.copy2(path, b)
+    else:
+        b = None
+    atomic_write(path, new.encode("utf-8"))
+    log(f"bypassdownloader {'true' if on else 'false'} {path} (záloha: {b})")
+    msg = f"BypassDownloader je {'zapnutý' if on else 'vypnutý'}."
+    if "--restart" in flags:
+        p = subprocess.run(["systemctl", "restart", "vpnagentd"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        log(f"restart-agent (bypass) rc={p.returncode}")
+        msg += " Služba Cisca je reštartovaná." if p.returncode == 0 else \
+            " Službu Cisca sa nepodarilo reštartovať – zmena sa prejaví po reštarte počítača."
+    else:
+        msg += " Prejaví sa po reštarte služby Cisca."
+    print(msg)
+
+
+# ------------------------------------------------------------------ certifikáty všetkých účtov (len čítanie)
+
+def list_certs():
+    homes = []
+    for pw in pwd.getpwall():
+        if pw.pw_uid >= 1000 and pw.pw_uid != 65534 and os.path.isdir(pw.pw_dir):
+            homes.append((pw.pw_name, os.path.join(pw.pw_dir, ".cisco", "certificates", "client")))
+    homes.append(("počítač", "/opt/.cisco/certificates/client"))
+    out = []
+    for account, d in homes:
+        try:
+            names = sorted(n for n in os.listdir(d) if n.lower().endswith(".pem"))
+        except OSError:
+            continue
+        for n in names[:50]:
+            try:
+                fd = os.open(os.path.join(d, n), os.O_RDONLY | os.O_NOFOLLOW)
+                with os.fdopen(fd, "rb") as f:
+                    data = f.read(MAX_BYTES)
+            except OSError:
+                continue
+            if b"PRIVATE KEY" in data or b"BEGIN CERTIFICATE" not in data:
+                continue                     # kľúče sa nečítajú ani nevypisujú
+            p = subprocess.run(["openssl", "x509", "-noout", "-subject", "-issuer", "-enddate", "-nameopt",
+                                "RFC2253"], input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            if p.returncode != 0:
+                continue
+            info = {"konto": account, "subor": n}
+            for line in p.stdout.decode("utf-8", "replace").splitlines():
+                k, _, v = line.partition("=")
+                k = k.strip().lower()
+                if k in ("subject", "issuer", "notafter"):
+                    info[{"subject": "komu", "issuer": "vydavatel", "notafter": "do"}[k]] = v.strip()
+            out.append(info)
+    log(f"list-certs ({len(out)} certifikátov)")
+    print(json.dumps(out, ensure_ascii=False))
+
+
 def main(argv):
     if os.geteuid() != 0:
         die("Pomocný skript musí bežať s právami správcu (cez pkexec).", 1)
@@ -246,8 +384,11 @@ def main(argv):
         "remove-ca": (remove_ca, 1),
         "restart-agent": (restart_agent, 0),
         "save-config": (save_config, 1),
+        "bypassdownloader": (bypassdownloader, (1, 2)),
+        "list-certs": (list_certs, 0),
     }
-    if cmd not in table or len(args) != table[cmd][1]:
+    n = table[cmd][1] if cmd in table else -1
+    if cmd not in table or len(args) not in (n if isinstance(n, tuple) else (n,)):
         die(f"Neznámy príkaz alebo nesprávny počet argumentov: {cmd}", 1)
     os.umask(0o022)
     table[cmd][0](*args)

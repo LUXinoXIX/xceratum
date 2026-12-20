@@ -26,7 +26,7 @@ os.environ.update(ENV)
 def setUpModule():
     os.environ.update(ENV)   # iný testovací modul mohol prepísať prostredie
 
-from vpn_pripojenie import certs, config as C, messages, profiles  # noqa: E402
+from vpn_pripojenie import certs, config as C, messages, profiles, system  # noqa: E402
 from vpn_pripojenie.cisco import CiscoCli, Result, format_bytes, quote_host  # noqa: E402
 from vpn_pripojenie.config import AuthMode  # noqa: E402
 
@@ -356,15 +356,107 @@ class OverviewTests(unittest.TestCase):
         self.assertFalse(old.usable)
         self.assertFalse(ci("bez", 100, key=False).usable)
 
-    def test_warn_days_setting(self):
-        self.assertEqual(C.AdminConfig().DniUpozorneniaCertifikat, 30)
-        self.assertEqual(C.AdminConfig.from_dict({"DniUpozorneniaCertifikat": 900}).DniUpozorneniaCertifikat, 365)
-        self.assertEqual(C.AdminConfig.from_dict({"DniUpozorneniaCertifikat": "14"}).DniUpozorneniaCertifikat, 14)
-        cfg = C.AdminConfig._from_ini("[Vseobecne]\nDniUpozorneniaCertifikat=60\n")
-        self.assertEqual(cfg.DniUpozorneniaCertifikat, 60)
+    def test_cert_settings(self):
+        self.assertEqual(C.AdminConfig().CertDni, 30)
+        self.assertEqual(C.AdminConfig.from_dict({"DniUpozorneniaCertifikat": 900}).CertDni, 365)   # starý kľúč 1.1
+        cfg = C.AdminConfig.from_dict({"Certifikaty": {"UpozornitDni": "14", "Kontakt": "Helpdesk",
+                                                       "Vydavatelia": [{"Text": "Firma CA", "Sledovat": True},
+                                                                       {"Text": "Iná CA", "Sledovat": False}]}})
+        self.assertEqual((cfg.CertDni, cfg.kontakt, cfg.watched_issuers), (14, "Helpdesk", ["Firma CA"]))
+        self.assertEqual(C.AdminConfig().kontakt, "IT oddelenie")
+        ini = ("[Vseobecne]\nPoPrihlaseni=Okno\nBypassDownloader=0\n[Certifikaty]\nUpozornitDni=60\n"
+               "Kontakt=Helpdesk (kl. 1234)\n;Vydavatel1=Zakomentovaný|1\nVydavatel1=Firma CA|1\nVydavatel2=Iná|0\n"
+               "[Polozka 1]\nCisco=Firma A\n")
+        cfg = C.AdminConfig._from_ini(ini)
+        self.assertEqual(cfg.CertDni, 60)
+        self.assertEqual(cfg.CertKontakt, "Helpdesk (kl. 1234)")
+        self.assertEqual(cfg.CertVydavatelia, [{"Text": "Firma CA", "Sledovat": True}, {"Text": "Iná", "Sledovat": False}])
+        self.assertEqual((cfg.po_prihlaseni, cfg.BypassDownloader), ("Okno", False))
+        self.assertEqual([i.Cisco for i in cfg.Polozky], ["Firma A"])
+        d = C.AdminConfig().to_dict()
+        self.assertEqual(d["Certifikaty"], {"UpozornitDni": 30, "Kontakt": "", "Vydavatelia": []})
+        self.assertNotIn("CertDni", d)
+        self.assertEqual(C.AdminConfig.from_dict(d).to_dict(), d)
         helper = (ROOT / "helper" / "vpn-pripojenie-helper").read_text()
-        self.assertIn('"DniUpozorneniaCertifikat"', helper)       # pomocný skript ho prijme pri ukladaní
-        self.assertIn("DniUpozorneniaCertifikat", C.AdminConfig().to_dict())
+        for k in ('"Certifikaty"', '"PoPrihlaseni"', '"BypassDownloader"'):
+            self.assertIn(k, helper)                                   # pomocný skript ich prijme pri ukladaní
+
+    def test_watch_and_notify(self):
+        from datetime import datetime, timedelta, timezone
+        now = datetime.now(timezone.utc)
+
+        def ci(cn, days, issuer="CN=Firma CA", key=True, eku=None):
+            return certs.CertInfo(Path(cn + ".pem"), subject=f"CN={cn}", issuer=issuer,
+                                  not_after=now + timedelta(days=days, hours=1), has_key=key, client_auth=eku)
+        old, new = ci("jnovak", 10), ci("jnovak", 300)
+        self.assertEqual(certs.watch([old, new], 30).level, "ok")          # najneskorší rozhoduje
+        w = certs.watch([old], 30)
+        self.assertEqual((w.level, w.days), ("warn", 10))
+        self.assertEqual(certs.watch([ci("x", -2)], 30).level, "expired")
+        self.assertEqual(certs.watch([], 30).level, "missing")
+        self.assertEqual(certs.watch([ci("x", 5, key=False)], 30).level, "missing")
+        self.assertEqual(certs.watch([ci("x", 5, eku=False)], 30).level, "missing")    # nie na prihlásenie
+        self.assertEqual(certs.watch([old], 30, ["Iná CA"]).level, "missing")
+        self.assertEqual(certs.watch([old], 30, ["firma ca"]).level, "warn")
+        self.assertEqual(certs.watch([old], 0).level, "ok")
+        self.assertIn("vyprší o 10 dní", certs.watch_text(w, "Helpdesk")[0])
+        self.assertIn("Požiadajte Helpdesk", certs.watch_text(w, "Helpdesk")[1])
+        self.assertIn("(10 dní)", certs.field_text(w))
+        n = certs.should_notify
+        w20 = certs.watch([ci("x", 20)], 30)
+        self.assertTrue(n(w, "2026-12-20", "", "", False))
+        self.assertFalse(n(w, "2026-12-20", "2026-12-20", "", False))     # ≤ 14 dní: raz denne
+        self.assertTrue(n(w, "2026-12-21", "2026-12-20", "", False))
+        self.assertFalse(n(w20, "2026-12-21", "2026-12-18", "", False))   # > 14 dní: raz týždenne
+        self.assertTrue(n(w20, "2026-12-25", "2026-12-18", "", False))
+        self.assertFalse(n(w, "2026-12-21", "", "2026-12-22", False))     # Pripomenúť zajtra
+        exp = certs.watch([ci("x", -1)], 30)
+        self.assertTrue(n(exp, "2026-12-21", "2026-12-21", "2026-12-22", False))   # vypršaný: pri každom štarte
+        self.assertFalse(n(exp, "2026-12-21", "", "", True))
+        self.assertFalse(n(certs.watch([new], 30), "2026-12-21", "", "", False))
+
+    def test_bypass_policy_xml(self):
+        import importlib.machinery
+        import importlib.util
+        loader = importlib.machinery.SourceFileLoader("helper_mod", str(ROOT / "helper" / "vpn-pripojenie-helper"))
+        spec = importlib.util.spec_from_loader("helper_mod", loader)
+        h = importlib.util.module_from_spec(spec)
+        loader.exec_module(h)
+        base = ('<?xml version="1.0" encoding="UTF-8"?>\n<AnyConnectLocalPolicy xmlns="http://schemas.xmlsoap.org/'
+                'encoding/" acversion="5.1">\n  <FipsMode>false</FipsMode>\n</AnyConnectLocalPolicy>\n')
+        new, changed = h.set_bypass_text(base, True)
+        self.assertTrue(changed)
+        self.assertIn("<FipsMode>false</FipsMode>", new)                  # ostatné nastavenia ostali
+        f = TMP / "policy.xml"
+        f.write_text(new)
+        self.assertIs(system.bypass_state(f), True)
+        self.assertEqual(h.set_bypass_text(new, True), (new, False))       # bez zmeny → bez reštartu
+        off, changed = h.set_bypass_text(new, False)
+        f.write_text(off)
+        self.assertTrue(changed)
+        self.assertIs(system.bypass_state(f), False)
+        f.write_text(base)
+        self.assertIs(system.bypass_state(f), False)                      # chýba = predvolené false
+        self.assertIsNone(system.bypass_state(TMP / "nie-je.xml"))
+        f.write_text(h.set_bypass_text("", True)[0])                      # chýbajúci súbor → minimálny platný
+        self.assertIs(system.bypass_state(f), True)
+        with self.assertRaises(Exception):
+            h.set_bypass_text("<nie>xml", True)                           # poškodený súbor sa nemení
+        self.assertEqual(h.VERZIA, __import__("vpn_pripojenie").__version__)
+
+    def test_install_check_rows(self):
+        from types import SimpleNamespace
+        from vpn_pripojenie import kontrola
+        cli = SimpleNamespace(available=False, version=lambda: "", hosts=lambda: [])
+        rep = kontrola.full(cli, C.AdminConfig(), tray_ok=False)
+        self.assertEqual(len(rep.rows), 10)
+        self.assertEqual(rep.rows[0].status, "error")                      # Cisco chýba
+        self.assertEqual(rep.rows[7].status, "warn")                       # lišta chýba
+        self.assertIn("treba opraviť", rep.summary())
+        self.assertIn("[Chyba] Cisco + služba vpnagentd", rep.as_text())
+        self.assertEqual(len(kontrola.quick(cli, C.AdminConfig()).rows), 4)
+        ok = kontrola.Report([kontrola.Row("a", "A", "x")])
+        self.assertEqual(ok.summary(), "Všetko je v poriadku")
 
     def test_removal_question(self):
         from types import SimpleNamespace

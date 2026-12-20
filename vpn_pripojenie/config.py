@@ -106,13 +106,31 @@ class AdminConfig:
     AutoPrijatBanner: bool = False       # správu servera potvrdiť automaticky („y“)
     PovolitKlucenku: bool = False        # dovoliť uložiť heslo v kľúčenke systému
     PouzitPty: bool = True               # výstup Cisco CLI cez pseudoterminál (bez bufferovania)
-    DniUpozorneniaCertifikat: int = 30   # koľko dní pred vypršaním certifikátu upozorniť (0 = nie)
+    PoPrihlaseni: str = "Lista"          # Lista | Okno | Nespustat – čo urobí autoštart po prihlásení
+    BypassDownloader: bool = True        # Cisco nesťahuje zo servera aktualizácie ani profily
+    CertDni: int = 30                    # [Certifikaty] UpozornitDni – koľko dní vopred upozorniť (0 = nie)
+    CertKontakt: str = ""                # [Certifikaty] Kontakt – koho požiadať o nový certifikát
+    CertVydavatelia: list = field(default_factory=list)   # [{"Text": …, "Sledovat": bool}]; prázdne = všetky
     Polozky: list = field(default_factory=list)   # list[ItemSettings]
     loaded_from: str = ""                # informačne, neukladá sa
 
     @property
     def default_auth(self) -> AuthMode:
         return AuthMode.parse(self.DefaultAuth) or AuthMode.MENO_HESLO_KOD
+
+    @property
+    def kontakt(self) -> str:
+        return self.CertKontakt.strip() or "IT oddelenie"
+
+    @property
+    def watched_issuers(self) -> list:
+        """Texty vydavateľov, ktoré sa sledujú; prázdny zoznam = sledujú sa všetky certifikáty."""
+        return [v["Text"] for v in self.CertVydavatelia if v.get("Sledovat") and v.get("Text")]
+
+    @property
+    def po_prihlaseni(self) -> str:
+        v = _fold(self.PoPrihlaseni)
+        return {"okno": "Okno", "nespustat": "Nespustat", "nie": "Nespustat"}.get(v, "Lista")
 
     # ---------- načítanie
 
@@ -134,7 +152,7 @@ class AdminConfig:
         if not isinstance(data, dict):
             raise ValueError("nastavenia musia byť objekt JSON")
         for key, default in asdict(cls()).items():
-            if key in ("Polozky", "loaded_from") or key not in data:
+            if key in ("Polozky", "loaded_from", "CertDni", "CertKontakt", "CertVydavatelia") or key not in data:
                 continue
             val = data[key]
             if isinstance(default, bool):
@@ -149,7 +167,22 @@ class AdminConfig:
             setattr(cfg, key, val)
         cfg.ConnectTimeoutSeconds = max(10, cfg.ConnectTimeoutSeconds)
         cfg.SkrytPoSekundach = max(-1, min(60, cfg.SkrytPoSekundach))
-        cfg.DniUpozorneniaCertifikat = max(0, min(365, cfg.DniUpozorneniaCertifikat))
+        cert = data.get("Certifikaty") if isinstance(data.get("Certifikaty"), dict) else {}
+        dni = cert.get("UpozornitDni", data.get("DniUpozorneniaCertifikat", 30))   # starší kľúč z 1.1
+        try:
+            cfg.CertDni = max(0, min(365, int(dni)))
+        except (TypeError, ValueError):
+            cfg.CertDni = 30
+        cfg.CertKontakt = str(cert.get("Kontakt", "") or "")
+        vyd = []
+        for v in cert.get("Vydavatelia") or []:
+            if isinstance(v, dict) and str(v.get("Text", "")).strip():
+                vyd.append({"Text": str(v["Text"]).strip(), "Sledovat": _yes(v.get("Sledovat", True))})
+            elif isinstance(v, str) and v.strip():          # tvar ini „Text|1“
+                t, _, on = v.partition("|")
+                if t.strip():
+                    vyd.append({"Text": t.strip(), "Sledovat": on.strip() != "0"})
+        cfg.CertVydavatelia = vyd
         items = []
         for raw in data.get("Polozky") or []:
             if not isinstance(raw, dict):
@@ -187,7 +220,10 @@ class AdminConfig:
             "priodpojeniotvoritokno": "PriOdpojeniOtvoritOkno", "autoprijatbanner": "AutoPrijatBanner",
             "povolitklucenku": "PovolitKlucenku", "pouzitpty": "PouzitPty",
             "dniupozorneniacertifikat": "DniUpozorneniaCertifikat",
+            "poprihlaseni": "PoPrihlaseni", "bypassdownloader": "BypassDownloader",
         }
+        certsec: dict = {}
+        vydavatelia: list = []
         itemmap = {"cisco": "Cisco", "nazov": "Nazov", "auth": "Auth", "meno": "Meno",
                    "group": "Group", "skryt": "Skryt", "predvolene": "Predvolene"}
         for raw in text.splitlines():
@@ -204,6 +240,8 @@ class AdminConfig:
                 name = _fold(line.strip("[] "))
                 if name in ("vseobecne", "general"):
                     cur = None
+                elif name == "certifikaty":
+                    cur = certsec
                 else:
                     cur = {}
                     items.append(cur)
@@ -215,14 +253,22 @@ class AdminConfig:
             sc = val.find(" ;")
             if sc >= 0:
                 val = val[:sc].strip()
-            if cur is not None:
+            if cur is certsec:
+                if key == "upozornitdni":
+                    certsec["UpozornitDni"] = val
+                elif key == "kontakt":
+                    certsec["Kontakt"] = val
+                elif re.fullmatch(r"vydavatel\d+", key):
+                    vydavatelia.append(val)
+            elif cur is not None:
                 if key in itemmap:
                     cur[itemmap[key]] = val
             elif key in keymap:
                 general[keymap[key]] = val
             elif key in ("defaultconnection", "server"):
                 general["_default"] = _unquote(val)
-        cfg = cls.from_dict({**general, "Polozky": items})
+        certsec["Vydavatelia"] = vydavatelia
+        cfg = cls.from_dict({**general, "Polozky": items, "Certifikaty": certsec})
         dflt = general.get("_default")
         if dflt:
             for it in cfg.Polozky:
@@ -235,6 +281,10 @@ class AdminConfig:
     def to_dict(self) -> dict:
         d = asdict(self)
         d.pop("loaded_from", None)
+        for k in ("CertDni", "CertKontakt", "CertVydavatelia"):
+            d.pop(k, None)
+        d["Certifikaty"] = {"UpozornitDni": self.CertDni, "Kontakt": self.CertKontakt,
+                            "Vydavatelia": [dict(v) for v in self.CertVydavatelia]}
         d["Polozky"] = [asdict(i) if isinstance(i, ItemSettings) else i for i in self.Polozky]
         return d
 
@@ -255,6 +305,8 @@ class UserState:
     UlozitHeslo: bool = False     # heslo v kľúčenke (len ak to správca povolí)
     SystemovyRam: bool = False    # okno so systémovým rámom namiesto vlastnej hlavičky
     ZnamePripojenia: list = field(default_factory=list)   # pripojenia z Cisca pri poslednom spustení
+    CertNotifikovane: str = ""    # dátum (RRRR-MM-DD) poslednej notifikácie o certifikáte
+    CertPripomenutOd: str = ""    # „Pripomenúť zajtra“ – do tohto dňa sa neupozorňuje
 
     @staticmethod
     def path() -> Path:

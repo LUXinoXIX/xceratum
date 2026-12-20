@@ -95,3 +95,19 @@ class QSize(Dummy):
 
 class QEvent(Dummy):
     Type = EnumNS("QEvent.Type")
+
+
+class QFileSystemWatcher(QObject):
+    directoryChanged = pyqtSignal(str)
+    fileChanged = pyqtSignal(str)
+
+    def __init__(self, parent=None):
+        super().__init__()
+        self.paths = []
+
+    def addPath(self, p):
+        self.paths.append(p)
+        return True
+
+    def directories(self):
+        return list(self.paths)

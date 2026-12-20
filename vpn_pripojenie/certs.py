@@ -53,6 +53,7 @@ class CertInfo:
     has_key: bool = False
     system: bool = False
     error: str = ""
+    client_auth: Optional[bool] = None   # EKU „Client Authentication“; None = certifikát EKU nemá / nezistené
 
     @property
     def cn(self) -> str:
@@ -156,8 +157,21 @@ def list_client() -> list:
     for f in files:
         info = inspect(f)
         info.has_key = (private_dir() / (f.stem + ".key")).is_file()
+        info.client_auth = _client_auth(f)
         out.append(info)
     return out
+
+
+def _client_auth(path: Path) -> Optional[bool]:
+    """Má certifikát použitie „TLS Web Client Authentication“? None = bez rozšírenia EKU (platí na všetko)."""
+    try:
+        p = _openssl(["x509", "-noout", "-ext", "extendedKeyUsage", "-in", str(path)])
+    except (CertError, OSError, subprocess.SubprocessError):
+        return None
+    out = p.stdout.decode(errors="replace")
+    if p.returncode != 0 or "Extended Key Usage" not in out:
+        return None
+    return "Client Authentication" in out or "Any Extended Key Usage" in out
 
 
 def _safe_name(text: str, fallback: str) -> str:
@@ -388,3 +402,94 @@ def firefox_user_certs() -> Optional[list]:
             if m and "," in m.group(2) and m.group(1) not in names:
                 names.append(m.group(1).strip())
     return names
+
+
+# ------------------------------------------------------------------ sledovanie osobného certifikátu (návrh 1.2)
+
+@dataclass
+class Watch:
+    """Stav osobného certifikátu na prihlásenie, ako ho vidí hlavné okno."""
+    level: str                       # ok | warn | expired | missing
+    cert: Optional[CertInfo] = None
+    days: Optional[int] = None       # dní do konca platnosti
+
+    @property
+    def alert(self) -> bool:
+        return self.level in ("warn", "expired", "missing")
+
+
+def watched(clients: list, issuers: Optional[list] = None) -> list:
+    """Osobné certifikáty na prihlásenie, ktoré sa sledujú (prázdny zoznam vydavateľov = všetky)."""
+    out = []
+    for c in clients:
+        if c.error or c.client_auth is False:
+            continue
+        if issuers and not any(t.lower() in (c.issuer or "").lower() for t in issuers):
+            continue
+        out.append(c)
+    return out
+
+
+def watch(clients: list, days: int = WARN_DAYS, issuers: Optional[list] = None) -> Watch:
+    """Rozhoduje certifikát s najneskorším koncom platnosti (nový certifikát upozornenie zruší)."""
+    cands = [c for c in watched(clients, issuers) if c.has_key]
+    if not cands:
+        return Watch("missing")
+    best = max(cands, key=lambda c: c.not_after or datetime.min.replace(tzinfo=timezone.utc))
+    d = best.days_left
+    if best.expired:
+        return Watch("expired", best, d)
+    if days > 0 and d is not None and d < days:
+        return Watch("warn", best, d)
+    return Watch("ok", best, d)
+
+
+def watch_text(w: Watch, kontakt: str = "IT oddelenie") -> tuple:
+    """(nadpis, text) pre hlásenie v okne aj notifikáciu."""
+    if w.level == "expired":
+        return ("Váš certifikát vypršal",
+                f"Platil do {w.cert.valid_to}. Pripojenie certifikátom nebude fungovať – "
+                f"požiadajte {kontakt} o nový a importujte ho.")
+    if w.level == "missing":
+        return ("Chýba osobný certifikát",
+                f"Na počítači nie je platný osobný certifikát na prihlásenie. Požiadajte {kontakt} o súbor .p12 "
+                "a importujte ho.")
+    if w.level == "warn":
+        n = max(w.days or 0, 0)
+        return (f"Váš certifikát vyprší o {n} {_days_word(n)}",
+                f"Platí do {w.cert.valid_to}. Požiadajte {kontakt} o nový a importujte ho.")
+    return ("", "")
+
+
+def field_text(w: Watch) -> str:
+    """Text poľa „Osobný certifikát“ v prihlásení."""
+    if w.level == "missing" or not w.cert:
+        return "chýba – importujte .p12"
+    if w.level == "expired":
+        return f"{w.cert.cn} · vypršal {w.cert.valid_to}"
+    if w.level == "warn":
+        n = max(w.days or 0, 0)
+        return f"{w.cert.cn} · do {w.cert.valid_to} ({n} {_days_word(n)})"
+    return f"{w.cert.cn} · do {w.cert.valid_to}"
+
+
+def should_notify(w: Watch, today: str, last: str, snooze_until: str, this_run: bool) -> bool:
+    """Kadencia notifikácií: od limitu raz týždenne, od 14 dní denne, po vypršaní pri každom štarte.
+
+    today/last/snooze_until = „RRRR-MM-DD“; this_run = v tomto spustení už notifikácia bola.
+    „Pripomenúť zajtra“ (snooze_until) neplatí pre vypršaný alebo chýbajúci certifikát.
+    """
+    if w.level in ("expired", "missing"):
+        return not this_run
+    if w.level != "warn":
+        return False
+    if snooze_until and today < snooze_until:
+        return False
+    if (w.days or 0) <= 14:
+        return last != today
+    if not last:
+        return True
+    try:
+        return (datetime.fromisoformat(today) - datetime.fromisoformat(last)).days >= 7
+    except ValueError:
+        return True

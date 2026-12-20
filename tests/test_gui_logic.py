@@ -280,37 +280,92 @@ class GuiFlowTests(unittest.TestCase):
         self.write_cfg(Polozky=[{"Cisco": "Firma A", "Nazov": "Cert", "Auth": "Certifikat", "Predvolene": True}])
         w = self.make()
         self.assertEqual(w.selected.name, "Cert")
-        self.assertEqual(w.notice.kind, "warn")
-        self.assertIn("nie je nainštalovaný", w.notice.label.text())
+        self.assertEqual(w.cert_watch.level, "missing")
+        self.assertTrue(w.f_cert.isVisible())                      # pole Osobný certifikát namiesto mena a hesla
+        self.assertEqual(w.f_cert.alert, "error")
+        self.assertEqual(w.notice.kind, "error")
+        self.assertIn("Chýba osobný certifikát", w.notice.label.text())
+        self.assertEqual([b.text() for b in w.notice.links], ["Importovať certifikát…"])
         w.btn_connect.click()
         self.assertFalse(w.connecting or w.connected)            # bez certifikátu sa ani nezačne
         self.assertEqual(w.notice.kind, "error")
-        self.assertIn("Importujte súbor .p12", w.notice.label.text())
+        w.notice.links[0].click()
+        self.assertEqual(w.manager.tabs.currentIndex(), 1)       # odkaz otvorí kartu Certifikáty
+
+    def test_no_certificate_connection_no_watch(self):
+        w = self.make()                                          # žiadne pripojenie s certifikátom
+        self.assertIsNone(w.cert_watch)
+        self.assertFalse(w.f_cert.isVisible())
+        self.assertFalse(w.mi_cert.isVisible())
 
     @unittest.skipUnless(__import__("shutil").which("openssl"), "chýba openssl")
     def test_certificate_mode_and_expiry_warning(self):
         import subprocess
         from vpn_pripojenie import certs
+        from vpn_pripojenie import config as C
         d = certs.client_dir()
         certs.private_dir().mkdir(parents=True, exist_ok=True)
         subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "10",
                         "-keyout", str(certs.private_dir() / "jnovak.key"), "-out", str(d / "jnovak.pem"),
                         "-subj", "/CN=jnovak"], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
-            self.write_cfg(Polozky=[{"Cisco": "Firma A", "Nazov": "Cert", "Auth": "Certifikat", "Predvolene": True}])
-            self.notes.clear()
+            self.write_cfg(Polozky=[{"Cisco": "Firma A", "Nazov": "Cert", "Auth": "Certifikat", "Predvolene": True}],
+                           Certifikaty={"UpozornitDni": 30, "Kontakt": "Helpdesk"})
             w = self.make()
-            self.assertEqual(w.notice.kind, "warn")
-            self.assertIn("jnovak vyprší o", w.notice.label.text())
-            self.assertTrue(w._cert_notified)                               # aj notifikácia (raz za spustenie)
-            w.btn_connect.click()                                          # certifikát je → pripájanie začne
-            self.assertIn("Osobný certifikát: jnovak", w.log.toPlainText())
-            self.write_cfg(DniUpozorneniaCertifikat=0)                     # správca vypol upozornenia
+            self.assertEqual(w.cert_watch.level, "warn")
+            self.assertEqual(w.notice.kind, "error")
+            self.assertIn("vyprší o", w.notice.label.text())
+            self.assertIn("Požiadajte Helpdesk", w.notice.label.text())
+            self.assertIn("jnovak · do", w.f_cert.value.text())
+            self.assertTrue(w.mi_cert.isVisible())
+            self.assertIn("Certifikát vyprší o", w.mi_cert.text())
+            self.assertTrue(w._cert_notified)                               # notifikácia
+            self.assertEqual(C.UserState.load().CertNotifikovane, w._today())
             w2 = self.make()
-            self.assertNotIn("vyprší", w2.notice.label.text() if w2.notice.isVisible() else "")
+            self.assertFalse(w2._cert_notified)                             # v ten istý deň už nie (≤ 14 dní: denne)
+            # Pripomenúť zajtra – hlásenie zmizne a dnes sa už neukáže
+            w.notice.links[1].click()
+            self.assertFalse(w.notice.isVisible())
+            w3 = self.make()
+            self.assertFalse(w3.notice.isVisible() and w3.notice.tag == "cert")
+            self.assertTrue(w3.f_cert.isVisible() and w3.f_cert.alert == "error")   # pole ostáva červené
+            # pripojenie: certifikát je → pripájanie začne, v priebehu je napísané ktorý
+            w.btn_connect.click()
+            self.assertIn("Osobný certifikát: jnovak", w.log.toPlainText())
+            # správca vypol upozornenia
+            self.write_cfg(Polozky=[{"Cisco": "Firma A", "Nazov": "Cert", "Auth": "Certifikat", "Predvolene": True}],
+                           Certifikaty={"UpozornitDni": 0})
+            C.UserState.path().unlink(missing_ok=True)
+            w4 = self.make()
+            self.assertEqual(w4.cert_watch.level, "ok")
+            self.assertFalse(w4.notice.isVisible() and w4.notice.tag == "cert")
+            # vydavateľ, ktorý sa nesleduje → certifikát sa neráta
+            self.write_cfg(Polozky=[{"Cisco": "Firma A", "Nazov": "Cert", "Auth": "Certifikat", "Predvolene": True}],
+                           Certifikaty={"Vydavatelia": [{"Text": "Firma B CA", "Sledovat": True}]})
+            self.assertEqual(self.make().cert_watch.level, "missing")
         finally:
             for f in (d / "jnovak.pem", certs.private_dir() / "jnovak.key"):
                 f.unlink(missing_ok=True)
+
+    def test_close_and_minimize_hide_to_tray(self):
+        w = self.make()
+        w.show()
+        w.close()
+        self.assertFalse(w.exiting)                              # × len skryje do lišty
+        self.assertTrue(w.isHidden())
+        w.show_from_tray()
+        w.minimize()
+        self.assertTrue(w.isHidden())
+        self.assertIn("kliknite pre pripojenie", w.tray.toolTip())
+
+    def test_quick_check_menu_and_details(self):
+        from vpn_pripojenie import kontrola
+        w = self.make()
+        w.quick_check()
+        self.assertTrue(all(r.status in ("warn", "error") for r in w.check_issues))
+        w.check_issues = [kontrola.Row("bypass", "BypassDownloader", "vypnuté", "error", "bypass")]
+        w._update_cert_ui()
+        self.assertIn("Kontrola počítača: 1 vec", w._check_menu_text())
 
     def test_connections_changed_since_last_start(self):
         from vpn_pripojenie import config as C
@@ -338,13 +393,30 @@ class GuiFlowTests(unittest.TestCase):
         m._run_action()
         self.assertEqual(calls, ["akcia"])
         self.assertFalse(m.action.isVisible())
-        m.set_tab(2)
-        self.assertEqual(m.p_conn.s_warn.value(), 30)
-        m.p_conn.s_warn.setValue(14)
-        m.p_conn.e_cli.setText("")                               # testovacia cesta k CLI nie je v /opt/cisco
+        m.set_tab(3)                                             # Sledovanie certifikátov
+        self.assertEqual(m.p_watch.c_days.currentData(), 30)
+        m.p_watch.c_days.setCurrentIndex(m.p_watch.c_days.findData(14))
+        m.p_watch.e_contact.setText("Helpdesk")
+        self.QtW.QInputDialog.answers.append(("Firma Issuing CA", True))
+        m.p_watch.add()
+        m.p_watch.save()
+        saved = json.loads((TMP / "etc" / "config.json").read_text())
+        self.assertEqual(saved["Certifikaty"], {"UpozornitDni": 14, "Kontakt": "Helpdesk",
+                                                "Vydavatelia": [{"Text": "Firma Issuing CA", "Sledovat": True}]})
+        self.assertEqual(saved["VpnCliPath"], str(FAKE))          # ostatné nastavenia ostali
+        m.set_tab(2)                                             # Pripojenia – uloženie neprepíše certifikáty
+        m.p_conn.e_cli.setText("")
         m.p_conn.save()
         saved = json.loads((TMP / "etc" / "config.json").read_text())
-        self.assertEqual(saved["DniUpozorneniaCertifikat"], 14)
+        self.assertEqual(saved["Certifikaty"]["UpozornitDni"], 14)
+        m.set_tab(4)                                             # Všeobecné
+        m.p_general.r_start[0].setChecked(False)
+        m.p_general.r_start[1].setChecked(True)
+        m.p_general.k_bypass.setChecked(False)
+        self.QtW.QMessageBox.answers.append(self.QtW.QMessageBox.StandardButton.No)
+        m.p_general.save()
+        saved = json.loads((TMP / "etc" / "config.json").read_text())
+        self.assertEqual((saved["PoPrihlaseni"], saved["BypassDownloader"]), ("Okno", False))
 
 
 if __name__ == "__main__":

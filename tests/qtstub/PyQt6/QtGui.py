@@ -90,6 +90,12 @@ class QAction(QObject):
     def text(self):
         return self._text
 
+    def setVisible(self, v):
+        self._visible = bool(v)
+
+    def isVisible(self):
+        return getattr(self, "_visible", True)
+
     def setEnabled(self, e):
         self._enabled = e
 

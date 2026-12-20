@@ -21,6 +21,8 @@ cp -a @STAGE@/. %{buildroot}/
 %post
 update-desktop-database -q %{_datadir}/applications >/dev/null 2>&1 || :
 touch --no-create %{_datadir}/icons/hicolor >/dev/null 2>&1 || :
+/usr/libexec/vpn-pripojenie/vpn-pripojenie-helper bypassdownloader auto --restart || :
+echo "VPN Pripojenie: kontrolu inštalácie spustíte cez  vpn-pripojenie --kontrola" || :
 
 %postun
 update-desktop-database -q %{_datadir}/applications >/dev/null 2>&1 || :

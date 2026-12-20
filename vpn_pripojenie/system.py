@@ -289,3 +289,37 @@ def distro() -> str:
 
 def session_type() -> str:
     return os.environ.get("XDG_SESSION_TYPE", "") or ("wayland" if os.environ.get("WAYLAND_DISPLAY") else "x11")
+
+
+# ------------------------------------------------------------------ lokálna politika Cisca (BypassDownloader)
+
+POLICY_FILES = (Path("/opt/cisco/secureclient/AnyConnectLocalPolicy.xml"),
+                Path("/opt/cisco/anyconnect/AnyConnectLocalPolicy.xml"))
+
+
+def local_policy_path() -> Path:
+    for f in POLICY_FILES:
+        if f.is_file():
+            return f
+    for f in POLICY_FILES:
+        if f.parent.is_dir():
+            return f
+    return POLICY_FILES[0]
+
+
+def bypass_state(path: Optional[Path] = None) -> Optional[bool]:
+    """BypassDownloader v súbore: True / False / None (súbor chýba alebo sa nedá prečítať)."""
+    import xml.etree.ElementTree as ET
+    path = path or local_policy_path()
+    try:
+        root = ET.parse(path).getroot()
+    except (OSError, ET.ParseError):
+        return None
+    for el in root.iter():
+        if el.tag.rsplit("}", 1)[-1] == "BypassDownloader":
+            return (el.text or "").strip().lower() == "true"
+    return False                    # element chýba = Cisco berie predvolené false
+
+
+def bypass_label(state: Optional[bool]) -> str:
+    return {True: "zapnuté", False: "vypnuté"}.get(state, "súbor chýba alebo sa nedá prečítať")

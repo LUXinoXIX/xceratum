@@ -237,7 +237,7 @@ class QAbstractButton(QWidget):
             self.clicked.emit(self._checked)
 
 
-QPushButton = QCheckBox = QAbstractButton
+QPushButton = QCheckBox = QRadioButton = QAbstractButton
 
 
 class QMenu(QWidget):
@@ -337,6 +337,10 @@ class QInputDialog:
     def getText(*a, **k):
         return QInputDialog.answers.pop(0) if QInputDialog.answers else ("", False)
 
+    @staticmethod
+    def getItem(*a, **k):
+        return QInputDialog.answers.pop(0) if QInputDialog.answers else ("", False)
+
 
 class QSystemTrayIcon(QWidget):
     available = True
@@ -353,6 +357,12 @@ class QSystemTrayIcon(QWidget):
 
     def showMessage(self, title, body, *a):
         QSystemTrayIcon.messages.append((title, body))
+
+    def setToolTip(self, t):
+        self._tip = t
+
+    def toolTip(self):
+        return getattr(self, "_tip", "")
 
     def setContextMenu(self, m):
         self._menu = m
@@ -476,8 +486,26 @@ class QComboBox(QWidget):
 
     def addItems(self, items):
         self._items += list(items)
+        self._data = getattr(self, "_data", []) + [None] * len(list(items))
         if self._i < 0 and self._items:
             self._i = 0
+
+    def addItem(self, text, data=None):
+        self._items.append(text)
+        self._data = getattr(self, "_data", [None] * (len(self._items) - 1)) + [data]
+        if self._i < 0:
+            self._i = 0
+
+    def findData(self, d):
+        data = getattr(self, "_data", [])
+        return data.index(d) if d in data else -1
+
+    def currentData(self):
+        data = getattr(self, "_data", [])
+        return data[self._i] if 0 <= self._i < len(data) else None
+
+    def count(self):
+        return len(self._items)
 
     def setCurrentIndex(self, i):
         self._i = i

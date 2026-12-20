@@ -5,7 +5,7 @@ import time
 from html import escape
 from typing import Optional
 
-from PyQt6.QtCore import QPoint, QRectF, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QEvent, QFileSystemWatcher, QPoint, QRectF, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QAction, QActionGroup, QColor, QFont, QGuiApplication, QPainter, QPen, QTextCursor
 from PyQt6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QHBoxLayout, QInputDialog, QLabel,
                              QLayout, QMenu, QMessageBox, QPlainTextEdit, QSystemTrayIcon,
@@ -15,13 +15,13 @@ from . import __version__, certs, icons, system
 from . import config as C
 from . import theme as TH
 from .cisco import STEP_LABELS, CiscoCli, Outcome, Result, Stats, find_cli, format_bytes, format_duration
-from .profiles import VpnProfile, build_items, changes, describe, manual_item, merge_hosts, read_xml_hosts
+from .profiles import PROFILE_DIRS, VpnProfile, build_items, changes, describe, manual_item, merge_hosts, read_xml_hosts
 from .tasks import ConnectThread, run_task
 from .theme import ui_font
 from .widgets import (CheckCircle, DetailsTable, FieldBox, FlatButton, HeaderBar, LinkButton, LogView, Notice,
                       StatusPill, StepsView, Toggle)
 
-W = 440
+W = 400                # kompaktné okno (návrh 1.2, podľa Mac 0.4)
 DEMI = QFont.Weight.DemiBold
 
 
@@ -54,7 +54,10 @@ class MainWindow(QWidget):
         self.pending_reload = False
         self.client_certs: list = []          # osobné certifikáty (PEM) pri poslednom načítaní
         self.firefox_certs = None             # osobné certifikáty vo Firefoxe; None = nedá sa zistiť
-        self._cert_notified = False
+        self._cert_notified = False           # notifikácia o certifikáte v tomto spustení už bola
+        self.check_issues: list = []          # problémy zo zbežnej kontroly (riadky kontrola.Row)
+        self.cert_watch: Optional[certs.Watch] = None   # None = žiadne pripojenie s certifikátom
+        self._last_tick = time.time()
         self.connected_since = 0.0
         self.countdown_left = 0
         self.worker: Optional[ConnectThread] = None
@@ -81,6 +84,34 @@ class MainWindow(QWidget):
         self.cd_timer.setInterval(1000)
         self.cd_timer.timeout.connect(self._countdown_tick)
 
+        # certifikát: kontrola každých 6 h a po prebudení (skok hodín o viac ako 3 min)
+        self.cert_timer = QTimer(self)
+        self.cert_timer.setInterval(6 * 3600 * 1000)
+        self.cert_timer.timeout.connect(self.check_cert)
+        self.cert_timer.start()
+        self.wake_timer = QTimer(self)
+        self.wake_timer.setInterval(60 * 1000)
+        self.wake_timer.timeout.connect(self._wake_tick)
+        self.wake_timer.start()
+
+        # zbežná kontrola 15 s po štarte a potom raz denne
+        self.check_timer = QTimer(self)
+        self.check_timer.setInterval(24 * 3600 * 1000)
+        self.check_timer.timeout.connect(self.quick_check)
+        self.check_timer.start()
+        QTimer.singleShot(15000, self.quick_check)
+
+        # nastavenia správcu a profily sa po zmene (aj mimo aplikácie) načítajú samé – ponuka nemá „Znova načítať“
+        self.watcher = QFileSystemWatcher(self)
+        for d in (C.etc_dir(), *PROFILE_DIRS):
+            if d.is_dir():
+                self.watcher.addPath(str(d))
+        self.watcher.directoryChanged.connect(lambda _p: self._schedule_reload())
+        self._reload_timer = QTimer(self)
+        self._reload_timer.setSingleShot(True)
+        self._reload_timer.setInterval(1500)
+        self._reload_timer.timeout.connect(self._external_reload)
+
         QTimer.singleShot(0, self._startup)
 
     # ================================================================== stavba okna
@@ -95,7 +126,7 @@ class MainWindow(QWidget):
         self.header.setFixedWidth(W)
         self.header.set_texts(title=self.cfg.NazovAplikacie, caption="Pripojenie k", profile="")
         self.header.btn_menu.clicked.connect(self._show_main_menu)
-        self.header.btn_min.clicked.connect(self.showMinimized)
+        self.header.btn_min.clicked.connect(self.minimize)
         self.header.btn_close.clicked.connect(self.close)
         root.addWidget(self.header)
 
@@ -104,7 +135,7 @@ class MainWindow(QWidget):
         self.login.setObjectName("Page")
         self.login.setFixedWidth(W)
         lay = QVBoxLayout(self.login)
-        lay.setContentsMargins(28, 18, 28, 16)
+        lay.setContentsMargins(20, 16, 20, 14)
         lay.setSpacing(12)
 
         self.pill = StatusPill()
@@ -123,7 +154,10 @@ class MainWindow(QWidget):
         self.code_hint = QLabel("6 číslic z aplikácie Authenticator, mení sa každých 30 s.")
         self.code_hint.setFont(ui_font(12))
         self.code_hint.setProperty("muted", True)
-        for w in (self.f_profile, self.f_user, self.f_pw, self.f_code):
+        self.f_cert = FieldBox("certificate", "Osobný certifikát", dropdown=True)
+        self.f_cert.clicked.connect(lambda: self.open_manager(1))
+        self.f_cert.hide()
+        for w in (self.f_profile, self.f_cert, self.f_user, self.f_pw, self.f_code):
             lay.addWidget(w)
         lay.addWidget(self.code_hint)
         lay.setSpacing(10)
@@ -160,14 +194,14 @@ class MainWindow(QWidget):
         self.conn.setObjectName("Page")
         self.conn.setFixedWidth(W)
         cl = QVBoxLayout(self.conn)
-        cl.setContentsMargins(28, 18, 28, 16)
+        cl.setContentsMargins(20, 16, 20, 14)
         cl.setSpacing(10)
         self.pill2 = StatusPill()
         cl.addWidget(self.pill2, 0, Qt.AlignmentFlag.AlignHCenter)
         self.badge = CheckCircle()
         cl.addWidget(self.badge, 0, Qt.AlignmentFlag.AlignHCenter)
         self.conn_title = QLabel("Pripojené")
-        self.conn_title.setFont(ui_font(24, DEMI))
+        self.conn_title.setFont(ui_font(20, DEMI))
         self.conn_title.setAlignment(Qt.AlignmentFlag.AlignHCenter)
         cl.addWidget(self.conn_title)
         self.conn_text = QLabel()
@@ -220,9 +254,9 @@ class MainWindow(QWidget):
         # ---------- päta
         self.footer = QWidget()
         self.footer.setObjectName("Footer")
-        self.footer.setFixedSize(W, 36)
+        self.footer.setFixedSize(W, 32)
         fl = QHBoxLayout(self.footer)
-        fl.setContentsMargins(28, 0, 28, 0)
+        fl.setContentsMargins(20, 0, 20, 0)
         self.footer_label = QLabel("Cisco Secure Client")
         self.footer_label.setFont(ui_font(11))
         self.lnk_help = LinkButton("Pomoc")
@@ -245,6 +279,14 @@ class MainWindow(QWidget):
         m = QMenu()
         self.mi_status = QAction("Nepripojené", m)
         self.mi_status.setEnabled(False)
+        self.mi_cert = QAction("", m)
+        self.mi_cert.setVisible(False)
+        self.mi_cert.triggered.connect(lambda: (self.show_from_tray(), self.open_manager(1)))
+        self.mi_check = QAction("", m)
+        self.mi_check.setVisible(False)
+        self.mi_check.triggered.connect(self.open_check)
+        mi_details = QAction("Podrobnosti…", m)
+        mi_details.triggered.connect(lambda: (self.show_from_tray(), self._show_details()))
         mi_open = QAction("Otvoriť okno", m)
         f = mi_open.font()
         f.setBold(True)
@@ -256,16 +298,20 @@ class MainWindow(QWidget):
         mi_exit = QAction("Ukončiť", m)
         mi_exit.triggered.connect(self.request_exit)
         m.addAction(self.mi_status)
+        m.addAction(self.mi_cert)
+        m.addAction(self.mi_check)
         m.addSeparator()
         m.addAction(mi_open)
+        m.addAction(mi_details)
         m.addAction(self.mi_disconnect)
         m.addSeparator()
         m.addAction(mi_exit)
         self._tray_menu = m
         self.tray.setContextMenu(m)
         self.tray.activated.connect(self._tray_activated)
-        self.tray.setToolTip(f"{self.cfg.NazovAplikacie} – nepripojené")
+        self.tray.setToolTip(f"{self.cfg.NazovAplikacie} – nepripojené (kliknite pre pripojenie)")
         self.tray.show()
+        self._update_cert_ui()
 
     def _wait_for_tray(self, tries: int):
         if QSystemTrayIcon.isSystemTrayAvailable():
@@ -326,6 +372,7 @@ class MainWindow(QWidget):
             self.footer_label.setText("Cisco Secure Client nenájdený")
             self.notice.show_msg("error", "Nenašiel sa Cisco Secure Client (/opt/cisco/secureclient/bin/vpn). "
                                           "Nainštalujte ho alebo nastavte cestu v ≡ → Profily a certifikáty.")
+            self._problem("Nenašiel sa Cisco Secure Client – pripojiť sa nedá.")
             self._update_connect_enabled()
             return
         self.load_items(check_state=True)
@@ -366,6 +413,7 @@ class MainWindow(QWidget):
         self.client_certs = res.get("clients", [])
         self.firefox_certs = res.get("firefox")
         news = self._news(res, agent)
+        self._compute_cert()
         vis = self.visible_items()
         sel = next((p for p in vis if p.key.lower() == self.user.PoslednaPolozka.lower()), None)
         sel = sel or next((p for p in vis if p.host_name.lower() == self.user.PosledneCisco.lower()), None)
@@ -377,16 +425,18 @@ class MainWindow(QWidget):
             self.pill.set_state("error", "Služba Cisca nebeží")
             self.notice.show_msg("error", "Služba Cisca (vpnagentd) nebeží, pripojiť sa nedá. "
                                           "Spustite ju v ≡ → Profily a certifikáty → Diagnostika alebo reštartujte počítač.")
+            self._problem("Služba Cisca (vpnagentd) nebeží – pripojiť sa nedá.")
         elif not vis:
             self.pill.set_state("off")
             self.notice.show_msg("error", "Nenašlo sa žiadne VPN pripojenie. Pridajte XML profil "
                                           "v ≡ → Profily a certifikáty.")
+            self._problem("Nenašlo sa žiadne VPN pripojenie.")
         else:
             self.pill.set_state("off")
-            if news:
-                kind = "error" if any(k == "error" for k, _ in news) else \
-                    ("warn" if any(k == "warn" for k, _ in news) else "info")
+            if not self._show_cert_notice() and news:
+                kind = "warn" if any(k == "warn" for k, _ in news) else "info"
                 self.notice.show_msg(kind, "\n".join(t for _, t in news))
+        self._cert_notify()
         st: Optional[Stats] = res.get("stats")
         if st and st.state in ("Connected", "Reconnecting"):
             self._on_connected(self.selected, self.user.Meno if self.user.Zapamatat else "", st, countdown=False)
@@ -413,30 +463,119 @@ class MainWindow(QWidget):
             if now != before:
                 self.user.ZnamePripojenia = now
                 self.user.save()
-        warns = certs.expiry_warnings(self.cfg.DniUpozorneniaCertifikat, res.get("clients", []), res.get("cas", []))
-        out.extend(warns)
-        if warns and not getattr(self, "_cert_notified", False):
-            self._cert_notified = True           # notifikácia raz za spustenie
-            self._notify("Certifikát VPN", warns[0][1])
         return out
 
+    # ================================================================== osobný certifikát (návrh 1.2)
+
+    def _cert_needed(self) -> bool:
+        """Sleduje sa len vtedy, ak sa niektoré viditeľné pripojenie prihlasuje certifikátom."""
+        return any(p.auth.value == "Certifikat" for p in self.visible_items())
+
+    def _compute_cert(self):
+        if self._cert_needed():
+            self.cert_watch = certs.watch(self.client_certs, self.cfg.CertDni, self.cfg.watched_issuers)
+        else:
+            self.cert_watch = None
+        self._update_cert_ui()
+
+    @staticmethod
+    def _today() -> str:
+        return time.strftime("%Y-%m-%d")
+
+    def _cert_snoozed(self) -> bool:
+        w = self.cert_watch
+        return bool(w and w.level == "warn" and self.user.CertPripomenutOd and
+                    self._today() < self.user.CertPripomenutOd)
+
+    def _update_cert_ui(self):
+        """Pole Osobný certifikát, riadok v lište a v okne Pripojené."""
+        w = self.cert_watch
+        p = self.selected
+        show_field = bool(w and p and p.auth.value == "Certifikat")
+        self.f_cert.setVisible(show_field)
+        if w:
+            self.f_cert.set_value(certs.field_text(w))
+            self.f_cert.set_alert("error" if w.alert else "")
+        if getattr(self, "tray", None):
+            if w and w.alert:
+                n = max(w.days or 0, 0)
+                txt = {"warn": f"⚠ Certifikát vyprší o {n} {certs._days_word(n)}…",
+                       "expired": "⚠ Certifikát vypršal…", "missing": "⚠ Chýba osobný certifikát…"}[w.level]
+                self.mi_cert.setText(txt)
+            self.mi_cert.setVisible(bool(w and w.alert))
+        if w and w.cert and self.connected_profile and self.connected_profile.auth.value == "Certifikat":
+            n = max(w.days or 0, 0)
+            self.details.set_extra("Certifikát", f"do {w.cert.valid_to} ({n} d)", alert=w.alert)
+        else:
+            self.details.set_extra("", "")
+
+    def _show_cert_notice(self) -> bool:
+        """Červené hlásenie o certifikáte na mieste krokov. Vráti True, ak sa ukázalo."""
+        w = self.cert_watch
+        if not w or not w.alert or self._cert_snoozed() or self.connecting:
+            if self.notice.tag == "cert" and not self.connecting:
+                self.notice.hide()
+            return False
+        title, body = certs.watch_text(w, self.cfg.kontakt)
+        if w.level == "warn":
+            links = [("Certifikáty…", lambda: self.open_manager(1)), ("Pripomenúť zajtra", self._snooze_cert)]
+        else:
+            links = [("Importovať certifikát…", lambda: self.open_manager(1))]
+        self.notice.show_msg("error", f"<b>{escape(title)}</b><br>{escape(body)}", links=links, tag="cert")
+        return True
+
+    def _snooze_cert(self):
+        tomorrow = time.strftime("%Y-%m-%d", time.localtime(time.time() + 86400))
+        self.user.CertPripomenutOd = tomorrow
+        self.user.save()
+        if self.notice.tag == "cert":
+            self.notice.hide()
+
+    def _cert_notify(self):
+        w = self.cert_watch
+        if not w or not w.alert:
+            return
+        today = self._today()
+        if not certs.should_notify(w, today, self.user.CertNotifikovane, self.user.CertPripomenutOd,
+                                   self._cert_notified):
+            return
+        self._cert_notified = True
+        self.user.CertNotifikovane = today
+        self.user.save()
+        title, body = certs.watch_text(w, self.cfg.kontakt)
+        self._notify("Certifikát VPN: " + title[0].lower() + title[1:], body + " Kliknutím otvoríte Certifikáty.")
+
+    def check_cert(self):
+        """Pravidelná kontrola (6 h, po prebudení, po importe) – načíta certifikáty na pozadí."""
+        if not self._cert_needed():
+            return
+
+        def done(clients):
+            if isinstance(clients, list):
+                self.client_certs = clients
+            self._compute_cert()
+            if not self.connected and not self.connecting:
+                self._show_cert_notice()
+            self._cert_notify()
+
+        run_task(self, certs.list_client, done)
+
+    def _wake_tick(self):
+        now = time.time()
+        if now - self._last_tick > 180:          # počítač spal – skontrolovať certifikát hneď
+            self.check_cert()
+        self._last_tick = now
+
     def _cert_choice(self) -> tuple:
-        """(použiteľné osobné certifikáty, text pre okno) pre pripojenie s prihlásením certifikátom."""
-        clients = getattr(self, "client_certs", [])
-        usable = [c for c in clients if c.usable]
-        if usable:
-            c = usable[0]
-            more = f" (nainštalovaných {len(usable)}, Cisco vyberie podľa servera)" if len(usable) > 1 else ""
-            return usable, (f"Toto pripojenie overí váš osobný certifikát {c.cn} (platný do {c.valid_to}){more}. "
-                            "Nič nezadávate, stačí Pripojiť.")
-        ff = getattr(self, "firefox_certs", None)
-        expired = [c for c in clients if c.expired]
-        why = (f"Váš certifikát {expired[0].cn} vypršal {expired[0].valid_to}." if expired else
-               "Osobný certifikát nie je nainštalovaný." if not clients else
-               "Nainštalovanému certifikátu chýba súkromný kľúč.")
+        """(dá sa pripojiť, text) pre pripojenie s prihlásením certifikátom."""
+        w = self.cert_watch or certs.watch(self.client_certs, self.cfg.CertDni, self.cfg.watched_issuers)
+        if w.cert and w.level in ("ok", "warn"):
+            return True, f"Osobný certifikát: {w.cert.cn}, platný do {w.cert.valid_to}"
+        ff = self.firefox_certs
         if ff:
-            return [], (why + " Cisco skúsi certifikát z Firefoxu (" + ", ".join(ff) + ").")
-        return [], (why + " Importujte súbor .p12 v ≡ → Profily a certifikáty → Certifikáty.")
+            return True, "Osobný certifikát: hľadá sa vo Firefoxe (" + ", ".join(ff) + ")"
+        title, body = certs.watch_text(w, self.cfg.kontakt)
+        return False, f"{title}. {body}"
 
     def visible_items(self) -> list:
         return [p for p in self.items if not p.hidden and not p.missing]
@@ -462,9 +601,9 @@ class MainWindow(QWidget):
             self.f_profile.set_value("–")
         if p:
             self.f_profile.setToolTip(describe(p))
-        if p and p.auth.value == "Certifikat" and (self.notice.isHidden() or self.notice.kind == "info"):
-            usable, text = self._cert_choice()
-            self.notice.show_msg("info" if usable else "warn", text)
+        self._update_cert_ui()
+        if self._show_cert_notice():
+            pass
         elif p and p.manual:
             self.notice.show_msg("warn", "Pri ručne zadanej adrese Cisco nepoužije nastavenia profilu "
                                          "(napr. protokol IPsec). Ak to ide, vyberte pripojenie z roletky.")
@@ -489,7 +628,7 @@ class MainWindow(QWidget):
         self.f_code.set_caption("Druhé heslo / kód" if second else "Kód z autentifikátora")
         self.f_code.edit.setMaxLength(128 if second else 12)
         self.f_code.set_password_mode(second)
-        self.f_code.edit.setFont(ui_font(16) if second else TH.mono_font(18))
+        self.f_code.edit.setFont(ui_font(15) if second else TH.mono_font(16))
         self.code_hint.setVisible(show_code and not second and self.steps.isHidden())
         self.t_remember.setVisible(show_user)
         allow_kr = self.cfg.PovolitKlucenku and system.keyring_available() and show_pw
@@ -673,14 +812,14 @@ class MainWindow(QWidget):
         prof = self.selected
         cert_line = ""
         if prof.auth.value == "Certifikat":
-            usable, text = self._cert_choice()
-            if not usable and self.firefox_certs == []:
-                # bez certifikátu Cisco aj tak zlyhá – povedať to hneď a poslať na import
+            ok, text = self._cert_choice()
+            if not ok:
+                # bez platného certifikátu Cisco aj tak zlyhá – povedať to hneď a poslať na import
                 self.pill.set_state("off")
-                self.notice.show_msg("error", text)
+                self.notice.show_msg("error", escape(text),
+                                     links=[("Importovať certifikát…", lambda: self.open_manager(1))], tag="cert")
                 return
-            cert_line = (f"Osobný certifikát: {usable[0].cn}, platný do {usable[0].valid_to}" if usable else
-                         "Osobný certifikát: hľadá sa vo Firefoxe")
+            cert_line = text
         user = self.f_user.edit.text().strip() if not self.f_user.isHidden() else ""
         pw = self.f_pw.edit.text() if prof.needs_password else ""
         code = self.f_code.edit.text()
@@ -849,6 +988,7 @@ class MainWindow(QWidget):
                          (prof.host_name if prof else "–"))
         self.details.set(2, user or "–")
         self._update_stats(st)
+        self._update_cert_ui()
         self.conn_title.setText("Pripojené")
         self.conn_text.setText(f"Ste pripojený/á cez {name}. Okno môžete zavrieť, VPN beží ďalej v pozadí.")
         self.badge.set_reconnecting(False)
@@ -977,6 +1117,7 @@ class MainWindow(QWidget):
         self.reconnecting = False
         prof = self.connected_profile
         self.connected_profile = None
+        self._update_cert_ui()
         self.sec_timer.stop()
         self.poll_timer.stop()
         self.badge.set_reconnecting(False)
@@ -1021,8 +1162,27 @@ class MainWindow(QWidget):
 
     def _set_tray_state(self, state: int, text: str):
         if self.tray:
+            if state == 0 and text == "nepripojené":
+                text = "nepripojené (kliknite pre pripojenie)"
             self.tray.setIcon(icons.app_icon(state))
             self.tray.setToolTip(f"{self.cfg.NazovAplikacie} – {text}")
+
+    def minimize(self):
+        """Minimalizovanie skryje okno do lišty (ak lišta je), inak klasicky minimalizuje."""
+        if self.tray:
+            self.hide_to_tray()
+        else:
+            self.showMinimized()
+
+    def changeEvent(self, e):
+        super().changeEvent(e)
+        if self.tray and e.type() == QEvent.Type.WindowStateChange and self.isMinimized():
+            QTimer.singleShot(0, self.hide_to_tray)
+
+    def _problem(self, text: str):
+        """Problém pri štarte bez okna (po prihlásení) – notifikácia namiesto okna."""
+        if self.isHidden():
+            self._notify(self.cfg.NazovAplikacie, text)
 
     def _notify(self, title: str, body: str):
         if self.tray and self.tray.supportsMessages():
@@ -1080,13 +1240,13 @@ class MainWindow(QWidget):
         if self.exiting:
             e.accept()
             return
+        if self.tray:                # × okno vždy len skryje do lišty (ako pôvodné Cisco); koniec cez lištu
+            e.ignore()
+            self.hide_to_tray()
+            return
         if self.connecting:
             e.ignore()
             self.notice.show_msg("info", "Počkajte na dokončenie alebo pripájanie zrušte tlačidlom.")
-            return
-        if self.connected and self.tray:
-            e.ignore()
-            self.hide_to_tray()
             return
         e.accept()
         if self.connected:
@@ -1100,6 +1260,10 @@ class MainWindow(QWidget):
 
     def _show_main_menu(self):
         m = QMenu(self)
+        if self.check_issues:
+            a = m.addAction(self._check_menu_text())
+            a.triggered.connect(self.open_check)
+            m.addSeparator()
         a = m.addAction("Podrobnosti a štatistiky…")
         a.triggered.connect(self._show_details)
         a = m.addAction("Denník (priebeh pripojení)…")
@@ -1123,9 +1287,6 @@ class MainWindow(QWidget):
         frame.setChecked(self.user.SystemovyRam)
         frame.triggered.connect(self._toggle_frame)
         m.addAction(frame)
-        a = m.addAction("Znova načítať pripojenia")
-        a.setEnabled(not self.connected and not self.connecting and not self.busy)
-        a.triggered.connect(lambda: self._reload_now(force=True))
         m.addSeparator()
         a = m.addAction("Otvoriť pôvodné Cisco okno")
         a.setEnabled(system.cisco_ui_path(self.cli.path) is not None)
@@ -1220,6 +1381,33 @@ class MainWindow(QWidget):
         dlg = LogDialog(self)
         dlg.exec()
 
+    # ================================================================== kontrola inštalácie
+
+    def _check_menu_text(self) -> str:
+        n = len(self.check_issues)
+        return f"⚠ Kontrola počítača: {n} {'vec' if n == 1 else 'veci' if n < 5 else 'vecí'} – spustiť (správca)…"
+
+    def quick_check(self):
+        """Zbežná kontrola pri štarte a raz denne – bez hesla a bez notifikácie (bežný používateľ ju neopraví)."""
+        from . import kontrola
+        cli = self.cli
+
+        def done(rep):
+            self.check_issues = rep.problems if not isinstance(rep, Exception) else []
+            if getattr(self, "tray", None):
+                self.mi_check.setText(self._check_menu_text())
+                self.mi_check.setVisible(bool(self.check_issues))
+
+        run_task(self, lambda: kontrola.quick(cli, C.AdminConfig.load()), done)
+
+    def open_check(self):
+        from .manager import CheckWindow
+        self.show_from_tray()
+        w = CheckWindow(self)
+        w.destroyed.connect(lambda: QTimer.singleShot(500, self.quick_check))
+        w.show()
+        w.run()
+
     def open_manager(self, tab: int = 0):
         from .manager import ManagerWindow
         if self.manager is None:
@@ -1236,6 +1424,13 @@ class MainWindow(QWidget):
             self.cfg = C.AdminConfig.load()
             self.cli = CiscoCli(find_cli(self.cfg.VpnCliPath), self.cfg.PouzitPty, self.cfg.ConnectTimeoutSeconds)
             self.apply_theme()
+        self._reload_now()
+
+    def _schedule_reload(self):
+        self._reload_timer.start()
+
+    def _external_reload(self):
+        self.cfg = C.AdminConfig.load()
         self._reload_now()
 
     def _reload_now(self, force: bool = False):
@@ -1279,6 +1474,14 @@ class DetailsDialog(QDialog):
         self.setWindowTitle("Podrobnosti a štatistiky")
         self.setMinimumSize(520, 460)
         lay = QVBoxLayout(self)
+        if win.check_issues:
+            n = len(win.check_issues)
+            box = Notice()
+            box.show_msg("warn", f"<b>Kontrola počítača: {n} {'vec' if n == 1 else 'veci' if n < 5 else 'vecí'} "
+                                 "treba opraviť</b><br>" + "<br>".join(
+                                     escape(f"{r.title}: {r.finding}") for r in win.check_issues),
+                         links=[("Spustiť kontrolu (správca)…", lambda: (self.accept(), win.open_check()))])
+            lay.addWidget(box)
         p = win.connected_profile if win.connected else win.selected
         info = []
         if p:
@@ -1286,7 +1489,12 @@ class DetailsDialog(QDialog):
                      ("XML profil", p.xml_file or "–"), ("Protokol v profile", p.protocol or "–"),
                      ("Prihlásenie", p.auth.label)]
         info += [("Stav", "pripojené" if win.connected else "nepripojené"),
-                 ("Cisco Secure Client", win.cisco_version or "?"), ("Cisco CLI", win.cli.path or "nenájdené")]
+                 ("Cisco Secure Client", win.cisco_version or "?"), ("Cisco CLI", win.cli.path or "nenájdené"),
+                 ("Lokálna politika Cisca", "BypassDownloader: " + system.bypass_label(system.bypass_state()))]
+        w = win.cert_watch
+        if w:
+            info.append(("Osobný certifikát", certs.field_text(w)))
+        info.append(("Verzia", f"aplikácia {__version__}"))
         lbl = QLabel("<table cellspacing=4>" + "".join(
             f"<tr><td style='padding-right:14px'><b>{escape(a)}</b></td><td>{escape(b)}</td></tr>" for a, b in info)
             + "</table>")
