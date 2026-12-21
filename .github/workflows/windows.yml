@@ -1,0 +1,93 @@
+name: Windows
+
+# Zostaví FiremnaVPN.exe, FiremnaVPN-Nastavenia.exe a inštalátor Inno Setup.
+# Každý push do windows/ → Actions → Artifacts; značka win-v* (napr. win-v9.1) → Releases.
+on:
+  push:
+    branches: [main]
+    paths: ["windows/**", ".github/workflows/windows.yml"]
+    tags: ["win-v*"]
+  pull_request:
+    paths: ["windows/**", ".github/workflows/windows.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verzia sedí so značkou
+        if: startsWith(github.ref, 'refs/tags/win-v')
+        run: |
+          $v = [regex]::Match((Get-Content FiremnaVPN.cs -Raw), 'AssemblyVersion\("(\d+)\.(\d+)').Groups
+          $ver = "$($v[1].Value).$($v[2].Value)"
+          if ("win-v$ver" -ne $env:GITHUB_REF_NAME) {
+            Write-Output "::error::Značka $env:GITHUB_REF_NAME nesedí s verziou $ver vo FiremnaVPN.cs"
+            exit 1
+          }
+          "VERZIA=$ver" | Out-File -Append $env:GITHUB_ENV
+
+      - name: Inno Setup
+        run: |
+          if (-not (Get-Command ISCC.exe -ErrorAction SilentlyContinue) -and
+              -not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y --no-progress
+          }
+          # slovenský preklad sprievodcu (neoficiálny jazyk Inno Setup); bez neho ostane angličtina
+          foreach ($d in "${env:ProgramFiles(x86)}\Inno Setup 6", "$env:ProgramFiles\Inno Setup 6",
+                         "${env:ProgramFiles(x86)}\Inno Setup 7", "$env:ProgramFiles\Inno Setup 7") {
+            if ((Test-Path $d) -and -not (Test-Path "$d\Languages\Slovak.isl")) {
+              try {
+                Invoke-WebRequest -UseBasicParsing -OutFile "$d\Languages\Slovak.isl" `
+                  https://raw.githubusercontent.com/jrsoftware/issrc/main/Files/Languages/Unofficial/Slovak.isl
+              } catch { Write-Output "Slovak.isl sa nepodarilo stiahnuť – sprievodca bude po anglicky" }
+            }
+          }
+
+      - name: Kompilácia (build.cmd)
+        shell: cmd
+        run: build.cmd
+
+      - name: Kontrola výstupu
+        run: |
+          Get-ChildItem out
+          foreach ($f in "out\FiremnaVPN.exe", "out\FiremnaVPN-Nastavenia.exe") {
+            if (-not (Test-Path $f)) { Write-Output "::error::Chýba $f"; exit 1 }
+          }
+          if (-not (Get-ChildItem out\VPN-Pripojenie-*.exe)) { Write-Output "::error::Chýba inštalátor"; exit 1 }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vpn-pripojenie-windows
+          path: |
+            windows/out/VPN-Pripojenie-*.exe
+            windows/out/FiremnaVPN.exe
+            windows/out/FiremnaVPN-Nastavenia.exe
+
+      - name: Vydanie (Release) pri značke win-v*
+        if: startsWith(github.ref, 'refs/tags/win-v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          @"
+          **Inštalácia (Windows 10 / 11, x64)**
+
+          Stiahnite ``VPN-Pripojenie-$env:VERZIA.exe`` a spustite ho ako správca. Cisco Secure Client
+          (VPN modul) musí byť nainštalovaný vopred. Na konci inštalácie sa ukáže okno Kontrola inštalácie.
+
+          Súbor nie je digitálne podpísaný: Windows pri prvom spustení môže ukázať upozornenie
+          SmartScreen → Ďalšie informácie → Spustiť aj tak.
+
+          Pripojenia sa nastavia v nástroji „VPN Pripojenie – nastavenia (správca)“.
+          "@ | Out-File -Encoding utf8 notes.md
+          $files = @(Get-ChildItem out\VPN-Pripojenie-*.exe | ForEach-Object FullName)
+          gh release create $env:GITHUB_REF_NAME @files --title "VPN Pripojenie pre Windows $env:VERZIA" --notes-file notes.md
+          if ($LASTEXITCODE -ne 0) { gh release upload $env:GITHUB_REF_NAME @files --clobber }

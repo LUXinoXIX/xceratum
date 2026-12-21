@@ -5,6 +5,17 @@ Windows verzia: roletka pripojení, meno + heslo + 2FA kód, kroky pripájania, 
 obnovovanie spojenia, preklad chýb Cisca, správa XML profilov a certifikátov.
 
 
+
+## Windows verzia (priečinok `windows/`)
+
+Hotový inštalátor `VPN-Pripojenie-<verzia>.exe` je v záložke **Releases** (vydania so značkou
+`win-v…`), alebo v **Actions → Windows → posledný beh → Artifacts**. Inštaluje sa ako správca,
+Cisco Secure Client (VPN modul) musí byť nainštalovaný vopred. Súbor nie je digitálne podpísaný.
+
+Zostavenie lokálne: `windows\build.cmd` (.NET Framework 4.x csc + Inno Setup 6.3 alebo 7).
+Na GitHube: každý push do `windows/` zostaví exe aj inštalátor; nové vydanie = značka podľa
+verzie v `FiremnaVPN.cs`, napr. `git tag win-v9.1 && git push origin win-v9.1`.
+
 ## Inštalácia z balíka
 
 Balíky sú univerzálne – ten istý súbor ide na x64 aj ARM. Hotové sú v záložke **Releases**
