@@ -9,7 +9,8 @@ obnovovanie spojenia, preklad chýb Cisca, správa XML profilov a certifikátov.
 ## Windows verzia (priečinok `windows/`)
 
 Hotový inštalátor `VPN-Pripojenie-<verzia>.exe` je v záložke **Releases** (vydania so značkou
-`win-v…`), alebo v **Actions → Windows → posledný beh → Artifacts**. Inštaluje sa ako správca,
+`win-v…`), alebo v **Actions → Windows → posledný beh → Artifacts → VPN-Pripojenie-instalator**.
+Je to jediný súbor – aplikáciu aj nástroj správcu nainštaluje sám. Inštaluje sa ako správca,
 Cisco Secure Client (VPN modul) musí byť nainštalovaný vopred. Súbor nie je digitálne podpísaný.
 
 Zostavenie lokálne: `windows\build.cmd` (.NET Framework 4.x csc + Inno Setup 6.3 alebo 7).

@@ -64,13 +64,20 @@ jobs:
           }
           if (-not (Get-ChildItem out\VPN-Pripojenie-*.exe)) { Write-Output "::error::Chýba inštalátor"; exit 1 }
 
+      # pre správcov len jeden súbor: inštalátor (aplikácia aj nástroj správcu sú v ňom)
       - uses: actions/upload-artifact@v4
         with:
-          name: vpn-pripojenie-windows
+          name: VPN-Pripojenie-instalator
+          path: windows/out/VPN-Pripojenie-*.exe
+
+      # samostatné exe len na skúšku bez inštalácie (vývoj)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vyvoj-exe-bez-instalacie
           path: |
-            windows/out/VPN-Pripojenie-*.exe
             windows/out/FiremnaVPN.exe
             windows/out/FiremnaVPN-Nastavenia.exe
+          retention-days: 7
 
       - name: Vydanie (Release) pri značke win-v*
         if: startsWith(github.ref, 'refs/tags/win-v')
