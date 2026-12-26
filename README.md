@@ -13,6 +13,10 @@ Hotový inštalátor `VPN-Pripojenie-<verzia>.exe` je v záložke **Releases** (
 Je to jediný súbor – aplikáciu aj nástroj správcu nainštaluje sám. Inštaluje sa ako správca,
 Cisco Secure Client (VPN modul) musí byť nainštalovaný vopred. Súbor nie je digitálne podpísaný.
 
+**Jeden balík s Ciscom (od 9.2):** správca si zo sady nasadenia (Cisco MSI x64 + ARM64, XML profily,
+firemné CA, nastavenia) vyrobí `VPN-Pripojenie-9.2-balik-<verzia>.exe`, ktorý nainštaluje všetko naraz;
+z tej istej sady aj balík pre macOS a Linux. Postup: [`nasadenie/README.md`](nasadenie/README.md).
+
 Zostavenie lokálne: `windows\build.cmd` (.NET Framework 4.x csc + Inno Setup 6.3 alebo 7).
 Na GitHube: každý push do `windows/` zostaví exe aj inštalátor; nové vydanie = značka podľa
 verzie v `FiremnaVPN.cs`, napr. `git tag win-v9.1 && git push origin win-v9.1`.

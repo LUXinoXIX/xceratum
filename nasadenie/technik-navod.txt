@@ -1,0 +1,40 @@
+INŠTALÁCIA VPN – POSTUP PRE TECHNIKA
+====================================
+Pripojte sa na PC používateľa cez TeamViewer alebo VNC (používateľ je prihlásený).
+Potrebujete: balík pre daný systém, súbor meno.vpnid (alebo .p12) používateľa, heslo k nemu
+(od správcu, nikdy nie e-mailom spolu so súborom) a meno a heslo správcu PC.
+
+WINDOWS (x64 aj ARM)
+ 1. Skopírujte VPN-Pripojenie-…-balik-….exe a meno.vpnid na plochu používateľa.
+ 2. Dvojklik na .exe → okno UAC: meno a heslo správcu. Je to jediné okno UAC.
+ 3. Ďalej → na stránke „Pripravené“ skontrolujte, čo sa urobí → Inštalovať.
+    Inštalácia Cisca trvá 1–3 minúty.
+ 4. Okno Kontrola inštalácie: všetko zelené → Zavrieť → Dokončiť.
+ 5. VPN Pripojenie sa otvorí: importujte meno.vpnid, zadajte heslo, skúšobne sa pripojte.
+ SmartScreen? „Ďalšie informácie“ → „Spustiť aj tak“.
+ TeamViewer pri UAC ukazuje čiernu obrazovku? Pripojte sa znova s overením Windows
+ (účet správcu PC), alebo nech používateľ spustí QuickSupport ako správca, alebo použite VNC.
+
+macOS
+ 1. Skopírujte VPN-…-macOS.zip a rozbaľte ho (dvojklik).
+ 2. Dvojklik na Instalovat.command. Ak „sa nedá otvoriť“: Nastavenia systému →
+    Súkromie a bezpečnosť → Otvoriť aj tak. (Alebo v Termináli: bash Instalovat.command)
+ 3. V Termináli zadajte heslo správcu Macu (nezobrazuje sa) → Enter.
+ 4. Keď skript požiada: v Nastaveniach systému povoľte rozšírenie siete Cisco Secure Client
+    (macOS 15+: Všeobecné → Prihlasovacie položky a rozšírenia → Rozšírenia siete;
+    starší: Súkromie a bezpečnosť → Povoliť). Bez toho sa VPN na Macu nepripojí.
+ 5. Skript dobehne s fajkami, otvorí sa VPN Pripojenie: importujte .vpnid a skúste pripojiť.
+
+LINUX (Ubuntu, Fedora; x64 aj ARM)
+ 1. Skopírujte VPN-…-Linux.zip a rozbaľte ho.
+ 2. V rozbalenom priečinku: pravý klik → Otvoriť v termináli.
+ 3. sudo bash instalovat.sh   (zadajte heslo)
+ 4. Skript sám zistí distribúciu a architektúru a na konci vypíše kontrolu.
+ 5. Spustite VPN Pripojenie: importujte .vpnid a skúste pripojiť.
+
+KEĎ NIEČO NIE JE ZELENÉ
+ Pošlite správcovi log a snímku obrazovky:
+   Windows  C:\ProgramData\FiremnaVPN\install.log, kontrola.log, cisco-msi.log
+   macOS    /Library/Logs/FiremnaVPN/instalacia-balika.log
+   Linux    /var/log/vpn-pripojenie-instalacia.log
+ Inštaláciu môžete spustiť znova – hotové kroky sa preskočia.

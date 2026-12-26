@@ -1,0 +1,2 @@
+Kostra sady nasadenia – skopírujte si ju MIMO repozitára (napr. C:\VPN\sada) a doplňte súbory
+podľa nasadenie/README.md. Do tohto priečinka v repozitári nič skutočné nedávajte.

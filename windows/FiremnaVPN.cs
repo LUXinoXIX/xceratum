@@ -7,6 +7,8 @@
 // (heslo + kód) presne tak, ako doteraz v Cisco klientovi. Heslo sa nikam neukladá.
 // Viac pripojení (profilov): roletka „Pripojenie (profil)“, spôsob prihlásenia na pripojenie v ini.
 //
+// v9.2: jeden inštalačný balík – Cisco Secure Client (MSI x64 / ARM64), XML profily, firemné CA a aplikácia
+// v jednom Inno Setup (priečinok balik\), FiremnaVPN-Nastavenia.exe /balik, riadok „Balík nasadenia“ v kontrole.
 // v9.1: tlačidlo Kontrola inštalácie v bloku „Na tomto počítači“, ponuka aplikácie bez úpravy ini a ručného načítania.
 // v9: riadok „Prenesené“ v okne Pripojené, kontrola inštalácie (FiremnaVPN-Nastavenia.exe /kontrola,
 // po každej inštalácii Inno Setup), zbežná kontrola v aplikácii; vlastný VPN-Pripojenie-Setup.exe zrušený.
@@ -39,8 +41,8 @@ using System.ServiceProcess;
 
 [assembly: AssemblyTitle("VPN Pripojenie")]
 [assembly: AssemblyProduct("VPN Pripojenie")]
-[assembly: AssemblyVersion("9.1.0.0")]
-[assembly: AssemblyFileVersion("9.1.0.0")]
+[assembly: AssemblyVersion("9.2.0.0")]
+[assembly: AssemblyFileVersion("9.2.0.0")]
 
 namespace FiremnaVPN
 {
@@ -57,7 +59,7 @@ namespace FiremnaVPN
         {
             bool settingsTool = false, modeCisco = false, modeVpn = false, quietArg = false;
             bool guiOff = false, guiOn = false, startInTray = false, restartService = false;
-            bool check = false, afterInstall = false, fixArg = false;
+            bool check = false, afterInstall = false, fixArg = false, applyPackage = false;
             string importCa = null, bypassArg = null;
 #if SETTINGS_TOOL
             settingsTool = true;   // FiremnaVPN-Nastavenia.exe
@@ -78,6 +80,7 @@ namespace FiremnaVPN
                 if (x == "kontrola" || x == "check") check = true;      // kontrola inštalácie (v9)
                 if (x == "poinstalacii") afterInstall = true;           // spustené inštalátorom Inno Setup
                 if (x == "opravit" || x == "fix") fixArg = true;        // s /quiet: opraviť bez okna
+                if (x == "balik" || x == "package") applyPackage = true; // v9.2: profily a CA z balíka (Inno Setup)
             }
 
             if (Environment.OSVersion.Version.Major >= 6) SetProcessDPIAware();
@@ -107,6 +110,21 @@ namespace FiremnaVPN
                         "VPN Pripojenie – certifikáty", MessageBoxButtons.OK, MessageBoxIcon.Error);
                     Environment.ExitCode = 3;
                 }
+                return;
+            }
+
+            // v9.2: /balik [/restartsluzby] [/quiet] – XML profily a firemné CA z C:\ProgramData\FiremnaVPN\balik (inštalátor)
+            if (applyPackage)
+            {
+                if (!IsAdmin()) { Environment.ExitCode = 5; return; }
+                try
+                {
+                    var r = DeployPackage.Apply(restartService);
+                    if (!quietArg) MessageBox.Show(string.Join("\r\n", r.Lines.ToArray()), "VPN Pripojenie – balík nasadenia",
+                        MessageBoxButtons.OK, r.Errors > 0 ? MessageBoxIcon.Warning : MessageBoxIcon.Information);
+                    Environment.ExitCode = r.Errors > 0 ? 2 : 0;
+                }
+                catch (Exception ex) { SetupLog.Write("Balík nasadenia: " + ex); Environment.ExitCode = 3; }
                 return;
             }
 
@@ -5316,6 +5334,226 @@ namespace FiremnaVPN
         }
     }
 
+    // v9.2: Balík nasadenia – čo inštalátor priniesol (kópia v C:\ProgramData\FiremnaVPN\balik):
+    //   balik.ini (Verzia, CiscoVerzia), profily\*.xml, ca\*.cer|*.crt|*.pem.
+    // Apply() doplní profily do priečinka Cisca (iný súbor s rovnakým menom zálohuje) a CA do úložiska počítača.
+    // Kontrola inštalácie z toho vie, či na PC všetko z balíka ostalo, a vie to aj opraviť.
+    static class DeployPackage
+    {
+        public static readonly string Dir = Path.Combine(SetupLog.Dir, "balik");
+        public static string IniPath { get { return Path.Combine(Dir, "balik.ini"); } }
+
+        public static bool Exists { get { return File.Exists(IniPath); } }
+
+        public static string Value(string key)
+        {
+            try
+            {
+                foreach (var raw in File.ReadAllLines(IniPath, Encoding.UTF8))
+                {
+                    string l = raw.Trim();
+                    int i = l.IndexOf('=');
+                    if (i > 0 && string.Equals(l.Substring(0, i).Trim(), key, StringComparison.OrdinalIgnoreCase))
+                        return l.Substring(i + 1).Trim();
+                }
+            }
+            catch { }
+            return "";
+        }
+
+        public static string Version { get { return Value("Verzia"); } }
+        public static string CiscoVersion { get { return Value("CiscoVerzia"); } }
+
+        public static string[] Profiles()
+        {
+            string d = Path.Combine(Dir, "profily");
+            try { if (Directory.Exists(d)) { var f = Directory.GetFiles(d, "*.xml"); Array.Sort(f, StringComparer.OrdinalIgnoreCase); return f; } } catch { }
+            return new string[0];
+        }
+
+        public static string[] Cas()
+        {
+            var l = new List<string>();
+            string d = Path.Combine(Dir, "ca");
+            try
+            {
+                if (Directory.Exists(d))
+                    foreach (var f in Directory.GetFiles(d))
+                    {
+                        string e = Path.GetExtension(f).ToLowerInvariant();
+                        if (e == ".cer" || e == ".crt" || e == ".pem" || e == ".der") l.Add(f);
+                    }
+            }
+            catch { }
+            l.Sort(StringComparer.OrdinalIgnoreCase);
+            return l.ToArray();
+        }
+
+        static bool SameFile(string a, string b)
+        {
+            try
+            {
+                if (!File.Exists(a) || !File.Exists(b)) return false;
+                var x = File.ReadAllBytes(a); var y = File.ReadAllBytes(b);
+                if (x.Length != y.Length) return false;
+                for (int i = 0; i < x.Length; i++) if (x[i] != y[i]) return false;
+                return true;
+            }
+            catch { return false; }
+        }
+
+        // Profily z balíka, ktoré v priečinku Cisca chýbajú alebo sa líšia.
+        public static List<string> MissingProfiles()
+        {
+            var l = new List<string>();
+            foreach (var f in Profiles())
+                if (!SameFile(f, Path.Combine(ProfileCatalog.ProfileDir, Path.GetFileName(f)))) l.Add(Path.GetFileName(f));
+            return l;
+        }
+
+        static bool IsRoot(X509Certificate2 c) { return string.Equals(c.Subject, c.Issuer, StringComparison.OrdinalIgnoreCase); }
+
+        static bool InMachineStore(X509Certificate2 c)
+        {
+            var st = new X509Store(IsRoot(c) ? StoreName.Root : StoreName.CertificateAuthority, StoreLocation.LocalMachine);
+            try { st.Open(OpenFlags.ReadOnly); return st.Certificates.Find(X509FindType.FindByThumbprint, c.Thumbprint, false).Count > 0; }
+            catch { return false; }
+            finally { st.Close(); }
+        }
+
+        static string CaName(X509Certificate2 c)
+        {
+            string n = c.GetNameInfo(X509NameType.SimpleName, false);
+            return string.IsNullOrEmpty(n) ? c.Subject : n;
+        }
+
+        // CA z balíka, ktoré v úložisku počítača chýbajú (názvy). Nečitateľný súbor sa ohlási tiež.
+        public static List<string> MissingCas()
+        {
+            var l = new List<string>();
+            foreach (var f in Cas())
+            {
+                try
+                {
+                    var c = new X509Certificate2(f);
+                    if (!InMachineStore(c)) l.Add(CaName(c));
+                }
+                catch { l.Add(Path.GetFileName(f) + " (nečitateľný)"); }
+            }
+            return l;
+        }
+
+        // 1 = a novšia, 0 = rovnaká, -1 = a staršia; null = nedá sa porovnať
+        public static int? CompareVersions(string a, string b)
+        {
+            System.Version va, vb;
+            try { va = new System.Version(a.Trim()); vb = new System.Version(b.Trim()); } catch { return null; }
+            return va.CompareTo(vb) > 0 ? 1 : (va.CompareTo(vb) < 0 ? -1 : 0);
+        }
+
+        public class Result { public List<string> Lines = new List<string>(); public int Errors; public bool ProfilesChanged; }
+
+        public static Result Apply(bool restartIfChanged)
+        {
+            var r = new Result();
+            if (!Exists) { r.Lines.Add("Balík nasadenia sa na tomto PC nenašiel (" + Dir + ")."); return r; }
+            r.Lines.Add("Balík nasadenia " + Version);
+
+            // 1. XML profily
+            string target = ProfileCatalog.ProfileDir;
+            string backup = Path.Combine(SetupLog.Dir, @"backup\profily-" + DateTime.Now.ToString("yyyyMMdd-HHmmss"));
+            int added = 0, updated = 0, same = 0;
+            foreach (var f in Profiles())
+            {
+                string name = Path.GetFileName(f), dst = Path.Combine(target, name);
+                try
+                {
+                    if (SameFile(f, dst)) { same++; continue; }
+                    Directory.CreateDirectory(target);
+                    if (File.Exists(dst))
+                    {
+                        Directory.CreateDirectory(backup);
+                        File.Copy(dst, Path.Combine(backup, name), true);
+                        updated++;
+                    }
+                    else added++;
+                    File.Copy(f, dst, true);
+                    r.ProfilesChanged = true;
+                    SetupLog.Write("Balík: profil " + name + " → " + target);
+                }
+                catch (Exception ex) { r.Errors++; r.Lines.Add("Profil " + name + ": " + ex.Message); SetupLog.Write("Balík: profil " + name + ": " + ex); }
+            }
+            if (Profiles().Length > 0)
+                r.Lines.Add("XML profily: pridané " + added + ", aktualizované " + updated + ", bez zmeny " + same +
+                            (updated > 0 ? " (pôvodné v " + backup + ")" : ""));
+
+            // 2. Firemné CA – pre všetkých používateľov
+            int caAdded = 0, caSame = 0;
+            foreach (var f in Cas())
+            {
+                try
+                {
+                    var c = new X509Certificate2(f);
+                    if (InMachineStore(c)) { caSame++; continue; }
+                    var st = new X509Store(IsRoot(c) ? StoreName.Root : StoreName.CertificateAuthority, StoreLocation.LocalMachine);
+                    try { st.Open(OpenFlags.ReadWrite); st.Add(c); } finally { st.Close(); }
+                    caAdded++;
+                    SetupLog.Write("Balík: CA " + CaName(c) + " (" + c.Thumbprint + ") → LocalMachine\\" + (IsRoot(c) ? "Root" : "CA"));
+                }
+                catch (Exception ex) { r.Errors++; r.Lines.Add("CA " + Path.GetFileName(f) + ": " + ex.Message); SetupLog.Write("Balík: CA " + f + ": " + ex); }
+            }
+            if (Cas().Length > 0) r.Lines.Add("Firemné CA: pridané " + caAdded + ", už boli " + caSame);
+
+            // 3. Nový alebo zmenený profil Cisco načíta spoľahlivo až po reštarte služby
+            if (r.ProfilesChanged && restartIfChanged)
+            {
+                string e = CiscoService.Restart();
+                r.Lines.Add(e == null ? "Služba Cisca je reštartovaná (načíta nové profily)." : "Reštart služby Cisca zlyhal: " + e);
+            }
+            SetupLog.Write("Balík nasadenia " + Version + ": " + string.Join(" · ", r.Lines.ToArray()));
+            return r;
+        }
+
+        // Riadok kontroly inštalácie (len ak bol nainštalovaný balík s Ciscom, profilmi alebo CA).
+        public static CheckItem Check(VpnClient vpn)
+        {
+            var c = new CheckItem("Balík nasadenia");
+            var parts = new List<string>();
+            string want = CiscoVersion, have = vpn.CliPath != null ? vpn.CiscoVersion : "";
+            bool ciscoOld = false;
+            if (want.Length > 0 && have.Length > 0)
+            {
+                var cmp = CompareVersions(have, want);
+                if (cmp.HasValue && cmp.Value < 0) { ciscoOld = true; parts.Add("Cisco " + have + " je staršie ako v balíku (" + want + ")"); }
+            }
+            var mp = MissingProfiles();
+            var mc = MissingCas();
+            if (mp.Count > 0) parts.Add((mp.Count == 1 ? "chýba alebo sa líši profil " : "chýbajú alebo sa líšia profily ") + string.Join(", ", mp.ToArray()));
+            if (mc.Count > 0) parts.Add((mc.Count == 1 ? "chýba CA " : "chýbajú CA ") + string.Join(", ", mc.ToArray()));
+
+            if (parts.Count == 0)
+            {
+                c.State = CheckState.Ok; c.Tag = "V poriadku";
+                c.Detail = Version + ": " + (want.Length > 0 ? "Cisco " + want + ", " : "") + Profiles().Length + " XML, " + Cas().Length + " CA – všetko na mieste";
+                return c;
+            }
+            c.Detail = string.Join("; ", parts.ToArray());
+            if (mp.Count + mc.Count > 0)
+            {
+                c.State = CheckState.Error; c.Tag = "Doplní sa";
+                c.RestartsService = mp.Count > 0;
+                c.Fix = delegate
+                {
+                    var r = Apply(true);
+                    return string.Join(" ", r.Lines.ToArray()) + (ciscoOld ? " Cisco aktualizuje len inštalátor balíka." : "");
+                };
+                if (ciscoOld) c.Detail += " – Cisco: spustite inštalátor balíka znova";
+            }
+            else { c.State = CheckState.Warn; c.Tag = "Inštalátor"; c.Detail += " – spustite inštalátor balíka znova"; }
+            return c;
+        }
+    }
+
     enum CheckState { Ok, Warn, Error, Info }
 
     class CheckItem
@@ -5380,6 +5618,9 @@ namespace FiremnaVPN
             }
             else Ok(cCisco, vpn.CiscoVersion + ", služba " + InstallInfo.CiscoServiceName + " beží");
             list.Add(cCisco);
+
+            // 1b. Balík nasadenia (v9.2) – Cisco verzia, profily a CA, ktoré priniesol inštalátor
+            if (!quick && DeployPackage.Exists) list.Add(DeployPackage.Check(vpn));
 
             if (!quick)
             {
@@ -5736,7 +5977,8 @@ namespace FiremnaVPN
         public bool OpenSettingsRequested;
 
         static int Px(float v) { return Ui.Px(v); }
-        const int W = 680, H = 780, ROW_H = 48;
+        const int W = 680, H = 780;
+        static readonly int ROW_H = DeployPackage.Exists ? 44 : 48;   // v9.2: 11 riadkov s balíkom
 
         public CheckForm(string origin, bool fromSettings)
         {
@@ -5764,7 +6006,7 @@ namespace FiremnaVPN
 
             rows = new SetupRows(T);
             rows.RowH = ROW_H;
-            rows.Bounds = new Rectangle(Px(28), Px(160), Px(W - 56), Px(ROW_H * 10) + 2);
+            rows.Bounds = new Rectangle(Px(28), Px(160), Px(W - 56), Px(ROW_H * (DeployPackage.Exists ? 11 : 10)) + 2);
 
             lblLog = GridStyle.Text(T, "Protokol: " + InstallCheck.LogPath, true, 12, false);
             lblLog.AutoEllipsis = true;

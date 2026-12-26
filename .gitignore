@@ -3,3 +3,14 @@ __pycache__/
 build/
 dist/
 .ruff_cache/
+
+# sada nasadenia a výstupy – inštalačky Cisca, firemné profily a certifikáty (NIKDY na GitHub)
+windows/balik/
+windows/out/
+nasadenie/sada/
+nasadenie/vystup/
+*.p12
+*.pfx
+*.vpnid
+*.msi
+*.dmg

@@ -79,6 +79,21 @@ jobs:
             windows/out/FiremnaVPN-Nastavenia.exe
           retention-days: 7
 
+      # v9.2: skúška inštalátora s fiktívnou sadou (falošné vpncli.exe, neplatné MSI, vlastná CA):
+      # tichá inštalácia, kontrola, aplikácia v lište a s oknom, aktualizácia Cisca, odinštalovanie.
+      # Ak sa niekde objaví chybové okno, krok to zachytí (zoznam okien + snímka v artefakte skuska-instalacie).
+      - name: Skúška inštalátora (fiktívna sada)
+        if: ${{ !startsWith(github.ref, 'refs/tags/win-v') }}
+        timeout-minutes: 25
+        run: .\skuska\skuska-instalacie.ps1
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && !startsWith(github.ref, 'refs/tags/win-v') }}
+        with:
+          name: skuska-instalacie
+          path: windows/out-skuska
+          retention-days: 7
+
       - name: Vydanie (Release) pri značke win-v*
         if: startsWith(github.ref, 'refs/tags/win-v')
         env:
@@ -87,8 +102,9 @@ jobs:
           @"
           **Inštalácia (Windows 10 / 11, x64)**
 
-          Stiahnite ``VPN-Pripojenie-$env:VERZIA.exe`` a spustite ho ako správca. Cisco Secure Client
-          (VPN modul) musí byť nainštalovaný vopred. Na konci inštalácie sa ukáže okno Kontrola inštalácie.
+          Stiahnite ``VPN-Pripojenie-$env:VERZIA.exe`` a spustite ho ako správca. Tento inštalátor je len
+          s aplikáciou – Cisco Secure Client (VPN modul) musí byť nainštalovaný vopred. Jeden balík s Ciscom,
+          profilmi a CA si správca vyrobí sám (nasadenie\README.md). Na konci sa ukáže okno Kontrola inštalácie.
 
           Súbor nie je digitálne podpísaný: Windows pri prvom spustení môže ukázať upozornenie
           SmartScreen → Ďalšie informácie → Spustiť aj tak.
