@@ -1,7 +1,7 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-title VPN Pripojenie 9.1.1 - kompilacia
+title VPN Pripojenie 9.1.2 - kompilacia
 
 set "CSC=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 if not exist "%CSC%" set "CSC=%WINDIR%\Microsoft.NET\Framework\v4.0.30319\csc.exe"
@@ -67,7 +67,7 @@ if defined ISCC if exist "VPN-Pripojenie.iss" (
 
 echo.
 echo Hotovo:
-if defined ISCC echo   %~dp0out\VPN-Pripojenie-9.1.1.exe    - instalator (Inno Setup, staci tento jeden subor)
+if defined ISCC echo   %~dp0out\VPN-Pripojenie-9.1.2.exe    - instalator (Inno Setup, staci tento jeden subor)
 if not defined ISCC echo   [!] Inno Setup nenajdeny - instalator sa nezostavil. Nainstalujte Inno Setup 7 alebo 6.3+ a spustite build.cmd znova.
 echo   %~dp0out\FiremnaVPN.exe             - aplikacia (na skusku bez instalacie)
 echo   %~dp0out\FiremnaVPN-Nastavenia.exe  - nastroj spravcu

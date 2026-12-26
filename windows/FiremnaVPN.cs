@@ -7,6 +7,7 @@
 // (heslo + kód) presne tak, ako doteraz v Cisco klientovi. Heslo sa nikam neukladá.
 // Viac pripojení (profilov): roletka „Pripojenie (profil)“, spôsob prihlásenia na pripojenie v ini.
 //
+// v9.1.2: hlásenie s odkazmi sa zmestí celé (okno sa predĺži), odkazy sa neprekrývajú.
 // v9.1.1: upozornenie na koniec platnosti certifikátu aj pri prihlásení menom a heslom (keď sú zadaní
 // sledovaní vydavatelia), aj certifikáty počítača; riadok „Sledovaný certifikát“ v Podrobnostiach.
 // v9.1: tlačidlo Kontrola inštalácie v bloku „Na tomto počítači“, ponuka aplikácie bez úpravy ini a ručného načítania.
@@ -41,8 +42,8 @@ using System.ServiceProcess;
 
 [assembly: AssemblyTitle("VPN Pripojenie")]
 [assembly: AssemblyProduct("VPN Pripojenie")]
-[assembly: AssemblyVersion("9.1.1.0")]
-[assembly: AssemblyFileVersion("9.1.1.0")]
+[assembly: AssemblyVersion("9.1.2.0")]
+[assembly: AssemblyFileVersion("9.1.2.0")]
 
 namespace FiremnaVPN
 {
@@ -2080,13 +2081,18 @@ namespace FiremnaVPN
             }
         }
 
+        // 9.1.1: šírka z PreferredSize (AutoSize sa pri skrytom okne ešte neprepočítal → odkazy sa prekrývali)
         void PlaceLinks()
         {
             float S = Ui.S;
             int y = Height - (int)(10 * S) - LinkA.PreferredHeight;
             int x = (int)(TextLeft - 3 * S);
-            if (LinkA.Visible) { LinkA.Location = new Point(x, y); x = LinkA.Right + (int)(14 * S); }
-            if (LinkB.Visible) LinkB.Location = new Point(x, y);
+            if (LinkA.Visible)
+            {
+                LinkA.Bounds = new Rectangle(x, y, LinkA.PreferredWidth, LinkA.PreferredHeight);
+                x += LinkA.PreferredWidth + (int)(14 * S);
+            }
+            if (LinkB.Visible) LinkB.Bounds = new Rectangle(x, y, LinkB.PreferredWidth, LinkB.PreferredHeight);
         }
 
         protected override void OnResize(EventArgs e) { base.OnResize(e); PlaceLinks(); }
@@ -5974,6 +5980,8 @@ namespace FiremnaVPN
         DateTime connectedSince;
 
         const int W = 440, H_FULL = 678, H_SHORT = 608, HEADER_H = 88, FOOTER_H = 36;
+        int loginExtra;          // 9.1.1: o koľko sa okno predĺži, aby sa hlásenie zmestilo
+        bool inLayoutRetry;
 
         bool openSettingsOnStart;   // spustené s /nastavenia
 
@@ -6350,6 +6358,8 @@ namespace FiremnaVPN
         {
             bool showProfile = VisibleProfiles().Count > 1;
             int h = (showProfile || connected) ? H_FULL : H_SHORT;
+            int baseH = h;
+            if (!connected) h += loginExtra;   // 9.1.1: miesto pre dlhšie hlásenie (napr. certifikát pri mene + hesle + kóde)
             // pripojené: tabuľka podrobností (6 – 7 riadkov) + tlačidlá musia mať miesto (v9)
             if (connected) h = Math.Max(h, HEADER_H + FOOTER_H + 1 + 206 + 44 * details.Rows.Count + 16 + 48 + 20);
             if (ClientSize.Height != Px(h)) ClientSize = new Size(Px(W), Px(h));
@@ -6411,6 +6421,20 @@ namespace FiremnaVPN
                 int sh = Math.Min(steps.PreferredHeightFor(w), btnTop - Px(y) - Px(8));
                 steps.Bounds = new Rectangle(x, Px(y), w, Math.Max(Px(60), sh));
                 y += sh / Ui.S + 8;
+            }
+            // 9.1.1: hlásenie sa musí zmestiť celé aj s odkazmi – inak sa okno predĺži (a pri skrytí hlásenia zase skráti)
+            if (!connected)
+            {
+                float need = y + 8 + 20 + 48;
+                if (noticeOn && !steps.Shown) { notice.Width = w; need += notice.Measure(w) / Ui.S; }
+                int extra = Math.Max(0, (int)Math.Ceiling(need - (baseH - HEADER_H - FOOTER_H - 1)));
+                if (extra != loginExtra && !inLayoutRetry)
+                {
+                    loginExtra = extra;
+                    inLayoutRetry = true;
+                    try { LayoutAll(); } finally { inLayoutRetry = false; }
+                    return;
+                }
             }
             notice.Visible = noticeOn;
             if (noticeOn)
