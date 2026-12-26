@@ -27,8 +27,9 @@ jobs:
       - name: Verzia sedí so značkou
         if: startsWith(github.ref, 'refs/tags/win-v')
         run: |
-          $v = [regex]::Match((Get-Content FiremnaVPN.cs -Raw), 'AssemblyVersion\("(\d+)\.(\d+)').Groups
+          $v = [regex]::Match((Get-Content FiremnaVPN.cs -Raw), 'AssemblyVersion\("(\d+)\.(\d+)\.(\d+)').Groups
           $ver = "$($v[1].Value).$($v[2].Value)"
+          if ($v[3].Value -ne "0") { $ver += ".$($v[3].Value)" }   # 9.1.1; 9.1.0 → 9.1
           if ("win-v$ver" -ne $env:GITHUB_REF_NAME) {
             Write-Output "::error::Značka $env:GITHUB_REF_NAME nesedí s verziou $ver vo FiremnaVPN.cs"
             exit 1

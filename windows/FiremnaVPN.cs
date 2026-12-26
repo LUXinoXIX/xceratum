@@ -7,6 +7,8 @@
 // (heslo + kód) presne tak, ako doteraz v Cisco klientovi. Heslo sa nikam neukladá.
 // Viac pripojení (profilov): roletka „Pripojenie (profil)“, spôsob prihlásenia na pripojenie v ini.
 //
+// v9.1.1: upozornenie na koniec platnosti certifikátu aj pri prihlásení menom a heslom (keď sú zadaní
+// sledovaní vydavatelia), aj certifikáty počítača; riadok „Sledovaný certifikát“ v Podrobnostiach.
 // v9.1: tlačidlo Kontrola inštalácie v bloku „Na tomto počítači“, ponuka aplikácie bez úpravy ini a ručného načítania.
 // v9: riadok „Prenesené“ v okne Pripojené, kontrola inštalácie (FiremnaVPN-Nastavenia.exe /kontrola,
 // po každej inštalácii Inno Setup), zbežná kontrola v aplikácii; vlastný VPN-Pripojenie-Setup.exe zrušený.
@@ -39,8 +41,8 @@ using System.ServiceProcess;
 
 [assembly: AssemblyTitle("VPN Pripojenie")]
 [assembly: AssemblyProduct("VPN Pripojenie")]
-[assembly: AssemblyVersion("9.1.0.0")]
-[assembly: AssemblyFileVersion("9.1.0.0")]
+[assembly: AssemblyVersion("9.1.1.0")]
+[assembly: AssemblyFileVersion("9.1.1.0")]
 
 namespace FiremnaVPN
 {
@@ -2466,6 +2468,16 @@ namespace FiremnaVPN
             return l;
         }
 
+        // Upozornenie na koniec platnosti (9.1.1): osobné certifikáty používateľa aj počítača –
+        // Cisco vie použiť aj certifikát z úložiska počítača (LocalMachine\My).
+        public static List<CertInfo> ListPersonalForWarning()
+        {
+            var l = ListStore(StoreLocation.CurrentUser, StoreName.My, true);
+            l.AddRange(ListStore(StoreLocation.LocalMachine, StoreName.My, true));
+            l.Sort(delegate(CertInfo a, CertInfo b) { return b.NotAfter.CompareTo(a.NotAfter); });
+            return l;
+        }
+
         // Osobné certifikáty používateľa aj počítača (nástroj správcu: vydavatelia na tomto PC).
         public static List<CertInfo> ListPersonalAll()
         {
@@ -2740,7 +2752,8 @@ namespace FiremnaVPN
     // Stav osobného certifikátu pre upozornenia v hlavnom okne.
     class CertStatus
     {
-        public bool Relevant;       // aspoň jedno viditeľné pripojenie sa prihlasuje certifikátom
+        public bool Relevant;       // pripojenie s certifikátom ALEBO certifikát od vydavateľa, ktorého správca sleduje (9.1.1)
+        public bool CertAuth;       // aspoň jedno viditeľné pripojenie sa prihlasuje len certifikátom
         public bool Watched;        // Best je od sledovaného vydavateľa
         public CertInfo Best;       // najneskôr platný (sledovaný, inak akýkoľvek osobný)
         public bool Missing { get { return Best == null; } }
@@ -2751,9 +2764,9 @@ namespace FiremnaVPN
         public static CertStatus Evaluate(Config cfg, List<VpnProfile> visible)
         {
             var st = new CertStatus();
-            foreach (var p in visible) if (p.Auth == AuthMode.Certifikat) st.Relevant = true;
+            foreach (var p in visible) if (p.Auth == AuthMode.Certifikat) st.CertAuth = true;
             List<CertInfo> all;
-            try { all = CertStore.ListPersonal(); } catch { all = new List<CertInfo>(); }
+            try { all = CertStore.ListPersonalForWarning(); } catch { all = new List<CertInfo>(); }
             CertInfo watched = null;
             foreach (var c in all)
             {
@@ -2763,6 +2776,11 @@ namespace FiremnaVPN
             }
             st.Watched = watched != null;
             st.Best = watched ?? (all.Count > 0 ? all[0] : null);
+            // 9.1.1: pripojenia s menom a heslom často overujú aj certifikát (Cisco profil) – keď správca zadal
+            // sledovaných vydavateľov a ich certifikát je na PC, upozorňuje sa vždy, bez ohľadu na režim prihlásenia.
+            bool issuersSet = false;
+            foreach (var r in cfg.CertIssuers) if (r.Watch && !string.IsNullOrEmpty(r.Text)) issuersSet = true;
+            st.Relevant = st.CertAuth || (issuersSet && st.Watched);
             st.Warn = st.Relevant && st.Watched && cfg.CertWarnDays > 0 && (st.Expired || st.Days <= cfg.CertWarnDays);
             return st;
         }
@@ -7115,8 +7133,9 @@ namespace FiremnaVPN
             if (connecting || connected || countdownActive) return;
             if (noticeOn && !certNoticeShown) return;            // iné hlásenie má prednosť
             var st = certStatus;
-            bool show = selected != null && selected.Auth == AuthMode.Certifikat && st != null &&
-                        (st.Missing || (st.Warn && (st.Expired || !CertPostponed())));
+            bool certAuth = selected != null && selected.Auth == AuthMode.Certifikat;
+            bool show = selected != null && st != null &&
+                        ((certAuth && st.Missing) || (st.Warn && !st.Missing && (st.Expired || !CertPostponed())));
             if (!show)
             {
                 if (certNoticeShown) { HideNotice(); LayoutAll(); }
@@ -7134,7 +7153,9 @@ namespace FiremnaVPN
             else if (st.Expired)
             {
                 title = "Váš certifikát vypršal";
-                text = "Pripojenie " + selected.Name + " nebude fungovať. Požiadajte " + CertContactText + " o nový certifikát.";
+                text = (certAuth ? "Pripojenie " + selected.Name + " nebude fungovať. "
+                                 : "Platil do " + st.Best.ValidTo + ". Pripojenie bez neho nemusí fungovať. ") +
+                       "Požiadajte " + CertContactText + " o nový certifikát.";
                 linkA = "Importovať nový certifikát…";
             }
             else
@@ -7166,8 +7187,8 @@ namespace FiremnaVPN
         void UpdateCertDetails()
         {
             const int CertRow = TransferRow + 1;
-            bool want = connected && connectedProfile != null && connectedProfile.Auth == AuthMode.Certifikat &&
-                        certStatus != null && !certStatus.Missing;
+            bool want = connected && connectedProfile != null && certStatus != null && !certStatus.Missing &&
+                        (connectedProfile.Auth == AuthMode.Certifikat || certStatus.Relevant);
             if (want)
             {
                 string v = certStatus.Expired ? "vypršal " + certStatus.Best.ValidTo
@@ -7335,6 +7356,24 @@ namespace FiremnaVPN
             LoadProfiles(false);
         }
 
+        // 9.1.1: na rýchle overenie, prečo (ne)upozorňuje
+        string CertDetailsText()
+        {
+            var st = certStatus;
+            if (st == null) return "zisťujem…";
+            if (st.Missing) return "žiadny osobný certifikát na prihlásenie";
+            var b = st.Best;
+            string where = b.Location == StoreLocation.LocalMachine ? "počítač" : "používateľ";
+            string s = b.Subject + " (vydal " + b.Issuer + ", " + where + ") · " +
+                       (b.Expired ? "vypršal " + b.ValidTo : "do " + b.ValidTo + " (" + b.DaysLeft + " d)");
+            if (!st.Watched) s += " · vydavateľ nie je medzi sledovanými";
+            else if (st.Warn) s += " · upozorňuje sa";
+            else if (!st.Relevant) s += " · neupozorňuje sa (žiadne pripojenie certifikátom, vydavatelia nezadaní)";
+            else if (cfg.CertWarnDays <= 0) s += " · upozorňovanie vypnuté";
+            else s += " · upozorní sa " + cfg.CertWarnDays + " dní vopred";
+            return s;
+        }
+
         void ShowDetails()
         {
             var p = connected ? connectedProfile : selected;
@@ -7352,6 +7391,7 @@ namespace FiremnaVPN
             sb.AppendLine("Cisco Secure Client: " + (vpn.CliPath != null ? vpn.CiscoVersion : "nenájdený"));
             sb.AppendLine("vpncli: " + (vpn.CliPath ?? "–"));
             sb.AppendLine("Lokálna politika Cisca – BypassDownloader: " + LocalPolicy.StateText);
+            sb.AppendLine("Sledovaný certifikát: " + CertDetailsText());
             sb.AppendLine("Log: " + VpnClient.LogPath);
             sb.AppendLine("Nastavenia: " + (cfg.LoadedFiles.Count > 0 ? string.Join(", ", cfg.LoadedFiles.ToArray()) : "(žiadny súbor, predvolené)"));
             if (quickIssues.Count == 0)

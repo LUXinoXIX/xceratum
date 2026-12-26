@@ -1,4 +1,4 @@
-﻿; VPN Pripojenie 9.1 – inštalátor Inno Setup (len aplikácia, bez Cisco MSI / XML / certifikátov)
+﻿; VPN Pripojenie 9.1.1 – inštalátor Inno Setup (len aplikácia, bez Cisco MSI / XML / certifikátov)
 ; Od v9 jediný inštalátor – vlastný VPN-Pripojenie-Setup.exe sa už nezostavuje.
 ; Zostavenie: build.cmd (ak nájde Inno Setup 7 alebo 6.3+), alebo ručne: ISCC.exe VPN-Pripojenie.iss
 ; Predpoklad: out\FiremnaVPN.exe a out\FiremnaVPN-Nastavenia.exe už zostavené cez build.cmd.
@@ -16,7 +16,7 @@
 ;   - pri odinštalovaní vráti pôvodné okno Cisca a nastavenia odloží do C:\ProgramData\FiremnaVPN.
 
 #define AppName "VPN Pripojenie"
-#define AppVersion "9.1"
+#define AppVersion "9.1.1"
 ; vydavateľ: fiktívny; skutočný názov sa zadá pri zostavení: ISCC /DAppPublisher="…" VPN-Pripojenie.iss
 #ifndef AppPublisher
   #define AppPublisher "Betatech, a.s."
@@ -30,7 +30,7 @@ AppName={#AppName}
 AppVersion={#AppVersion}
 AppVerName={#AppName} {#AppVersion}
 AppPublisher={#AppPublisher}
-VersionInfoVersion=9.1.0.0
+VersionInfoVersion=9.1.1.0
 DefaultDirName={autopf}\VPN Pripojenie
 DisableDirPage=yes
 DefaultGroupName=VPN Pripojenie
