@@ -4,7 +4,7 @@ name: Windows
 # Každý push do windows/ → Actions → Artifacts; značka win-v* (napr. win-v9.1) → Releases.
 on:
   push:
-    branches: [main]
+    branches: [main, "nasadenie-*"]
     paths: ["windows/**", ".github/workflows/windows.yml"]
     tags: ["win-v*"]
   pull_request:
