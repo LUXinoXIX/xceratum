@@ -89,7 +89,7 @@ $setup = (Get-ChildItem out\VPN-Pripojenie-*-balik-2026.12.0-test.exe | Select-O
 if (-not $setup) { Chyba "chýba inštalátor s balíkom"; exit 1 }
 Copy-Item $setup $Out
 
-Krok "2. Fiktívne vpncli.exe 5.1.13.177 (Cisco „je“, MSI sa preskočí)"
+Krok "2. Fiktívne vpncli.exe 5.1.13.177 (Cisco je nainštalované, MSI sa preskočí)"
 New-Item -ItemType Directory -Force $ciscoDir | Out-Null
 & $csc /nologo /out:"$ciscoDir\vpncli.exe" skuska\falosne-vpncli.cs | Out-Null
 & $csc /nologo /define:STARA /out:"$Out\vpncli-stara.exe" skuska\falosne-vpncli.cs | Out-Null
@@ -105,7 +105,7 @@ foreach ($f in "$app\FiremnaVPN.exe", "$app\FiremnaVPN-Nastavenia.exe", "$app\Fi
 if (Get-ChildItem Cert:\LocalMachine\Root | Where-Object Thumbprint -eq $cert.Thumbprint) { Write-Output "  ✓ CA v LocalMachine\Root" } else { Chyba "CA nie je v LocalMachine\Root" }
 if (Test-Path "$pd\kontrola.log") {
   Get-Content "$pd\kontrola.log" | Select-Object -Last 20
-  if (-not (Select-String -Path "$pd\kontrola.log" -Pattern "\[OK\]\s+Balík nasadenia" -Quiet)) { Chyba "kontrola nehlási „[OK] Balík nasadenia“" }
+  if (-not (Select-String -Path "$pd\kontrola.log" -Pattern "\[OK\]\s+Balík nasadenia" -Quiet)) { Chyba "kontrola nehlási [OK] Balík nasadenia" }
 } else { Chyba "chýba kontrola.log" }
 
 Krok "4. Kontrola inštalácie /kontrola /quiet (bez okna)"
