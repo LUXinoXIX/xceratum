@@ -41,25 +41,25 @@ function Snimka($meno) {
     $g.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size)
     $bmp.Save((Join-Path $Out "$meno.png"), [System.Drawing.Imaging.ImageFormat]::Png)
     $g.Dispose(); $bmp.Dispose()
-  } catch { Write-Output "snímka sa nepodarila: $($_.Exception.Message)" }
+  } catch { Write-Host "snímka sa nepodarila: $($_.Exception.Message)" }
   $z = [Okna]::Zoznam()
   $z | Set-Content (Join-Path $Out "$meno-okna.txt")
-  Write-Output "Viditeľné okná ($($z.Count)):"; $z | ForEach-Object { Write-Output "   $_" }
+  Write-Host "Viditeľné okná ($($z.Count)):"; $z | ForEach-Object { Write-Host "   $_" }
 }
 
 # Spustí program a počká najviac $sek s; pri prekročení zachytí okná, ukončí ho a vráti $null.
 function Spusti($exe, [string[]]$argumenty, $sek, $meno) {
-  Write-Output "> $exe $($argumenty -join ' ')"
+  Write-Host "> $exe $($argumenty -join ' ')"
   $p = Start-Process -FilePath $exe -ArgumentList $argumenty -PassThru
   if (-not $p.WaitForExit($sek * 1000)) {
     Chyba "$meno – po $sek s stále beží (pravdepodobne čaká chybové okno)"
     Snimka $meno
-    Get-Process | Where-Object { $_.ProcessName -match 'FiremnaVPN|msiexec|VPN-Pripojenie|is-' } | ForEach-Object { Write-Output "   proces $($_.ProcessName) $($_.Id)" }
+    Get-Process | Where-Object { $_.ProcessName -match 'FiremnaVPN|msiexec|VPN-Pripojenie|is-' } | ForEach-Object { Write-Host "   proces $($_.ProcessName) $($_.Id)" }
     try { $p.Kill() } catch { }
     Get-Process FiremnaVPN*, msiexec -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
     return $null
   }
-  Write-Output "  kód $($p.ExitCode)"
+  Write-Host "  kód $($p.ExitCode)"
   return $p.ExitCode
 }
 
